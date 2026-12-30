@@ -103,6 +103,7 @@ export const SEARCH_KEY_TARGETS: Readonly<Record<string, string>> = {
   contestsPage: '/contests',
   wheelPrizesPage: '/wheel/prizes',
   wheelKeysPage: '/wheel/keys',
+  giftEventPage: '/gift-event',
 
   // ── Configuration ─────────────────────────────────────────────────────────
   settingsPage: '/settings',

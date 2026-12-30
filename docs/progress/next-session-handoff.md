@@ -1,6 +1,23 @@
 # Next Session Handoff — Rezeis Remediation
 
-Updated: 2026-12-14
+Updated: 2026-12-30
+
+## Fork only: gift-event training (2026-12-31)
+
+The optional native event is separate from Extension Kit. See `docs/gift-event.md`.
+Reiwa sends a session-derived account ID through the internal API. The admin
+surface uses `settings.edit`; the public ranking uses event aliases. No reward
+issuance or subscription operations are enabled in training.
+
+Local checks: PostgreSQL 17 applied the gift migration against a minimal users
+table. Six simultaneous starts consumed three attempts, and racing finishes
+recorded one result. A local HTTP harness exercised the Reiwa router, signed
+transport, Rezeis signature verifier and game service. It supplied a test
+session and a test HTTP handler, not a production login or a running panel.
+Both server builds passed. Focused checks passed: 4 Rezeis backend tests,
+24 admin UI tests, 40 Reiwa route tests and 23 cabinet UI tests. Chromium
+accepted a throw after a simulated two-second round-start response delay at
+320×568, 390×844, 844×390 and 1440×900 using the embedded UI and game engine.
 
 ## Extensions contract preview (2026-12-14)
 
@@ -66,7 +83,7 @@ These existed before this handoff. Do not overwrite or delete them unless explic
 
 ## Current Gate Snapshot
 
-Generated: 2026-12-14T12:55:47.171Z (checks not re-run; previous observed results preserved)
+Generated: 2026-12-30T23:32:07.206Z (checks not re-run; previous observed results preserved)
 
 Run these from `V:\REZEIS_ADMIN_RUID_USER\rezeis` or the listed subdirectory.
 
@@ -233,6 +250,8 @@ Historical P0.3 triage notes retained for context:
 - Docker/release metadata now aligns on `0.7.3`: Dockerfile accepts `APP_VERSION` and `GIT_SHA`, docker-publish passes package version and commit SHA as build args, health responses include `version` and non-sensitive `gitSha`, and README/docs image examples use unified `ghcr.io/dizzzable/rezeis` tags.
 
 ## Internet Research Used
+
+- Gift event (fork only): https://docs.nestjs.com/guards — controller-level guards on both admin and internal endpoints.
 
 - Profile delivery (2026-12-14): https://tanstack.com/query/latest/docs/framework/react/reference/functions/useQuery — foreground polling, visibility and cache lifetime.
 

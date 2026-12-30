@@ -125,6 +125,7 @@ const ContestsPage = lazy(
 );
 const WheelPrizesPage = lazy(() => import('@/features/wheel/wheel-prizes-page'));
 const WheelKeysPage = lazy(() => import('@/features/wheel/wheel-keys-page'));
+const GiftEventPage = lazy(() => import('@/features/gift-event/gift-event-page'));
 const PartnerSettingsPage = lazy(() => import('@/features/settings/partner-settings-page'));
 // Backup UI is now embedded as a tab in /settings/panel; old route redirects.
 const ImportsPage = lazy(
@@ -277,6 +278,7 @@ export const routes: RouteObject[] = [
           { path: 'contests', element: withSuspense(<ContestsPage />) },
           { path: 'wheel/prizes', element: withSuspense(<WheelPrizesPage />) },
           { path: 'wheel/keys', element: withSuspense(<WheelKeysPage />) },
+          { path: 'gift-event', element: withSuspense(<GiftEventPage />) },
           { path: 'automations', element: withSuspense(<AutomationsPage />) },
           { path: 'blocked-ips', element: <Navigate to="/admins#blocked-ips" replace /> },
           { path: 'withdrawals', element: <Navigate to="/partners#withdrawals" replace /> },

@@ -202,6 +202,15 @@ export const navGroups: ReadonlyArray<NavGroup> = [
         icon: KeyRound,
         requiredPermission: { resource: 'wheel', action: 'edit' },
       },
+      {
+        // The operator's side of the embedded «Подари подарок» game. Every
+        // read and the single toggle behind it are `settings:edit` on the
+        // server, so the row is too — a role without it would only get 403s.
+        key: 'giftEvent',
+        path: '/gift-event',
+        icon: Gift,
+        requiredPermission: { resource: 'settings', action: 'edit' },
+      },
     ],
   },
   {
