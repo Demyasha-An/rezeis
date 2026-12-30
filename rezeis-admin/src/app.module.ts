@@ -67,6 +67,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { TelegramDirectModule } from './modules/notifications/telegram-direct.module';
 import { OAuthModule } from './modules/oauth/oauth.module';
 import { ExtensionsModule } from './modules/extensions/extensions.module';
+import { GiftEventModule } from './modules/gift-event/gift-event.module';
 import { ExternalAuthModule } from './modules/external-auth/external-auth.module';
 import { EmailDeliveryModule } from './modules/email/email.module';
 import { PartnersModule } from './modules/partners/partners.module';
@@ -207,6 +208,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     TelegramDirectModule,
     OAuthModule,
     ExtensionsModule,
+    GiftEventModule,
     ExternalAuthModule,
     EmailDeliveryModule,
     PartnersModule,

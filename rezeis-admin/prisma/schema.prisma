@@ -1958,7 +1958,28 @@ model NeixConnectCursor {
   @@map("neix_connect_cursors")
 }
 
+model GiftEvent {
+  key     String  @id
+  enabled Boolean @default(false)
+
+  @@map("gift_events")
+}
+
+model GiftTrainingPlayer {
+  id       Int      @id @default(autoincrement())
+  userId   String   @unique @map("user_id")
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  state    Json
+  attempts Int      @default(0)
+  score    Int?
+  scoredAt DateTime? @map("scored_at") @db.Timestamptz(3)
+
+  @@index([score(sort: Desc), scoredAt, id])
+  @@map("gift_training_players")
+}
+
 model User {
+  giftTrainingPlayer GiftTrainingPlayer?
   pluginPlayers ExtensionPlayer[]
   studioStates ExtensionState[]
   extensionProgress ExtensionProgress[]
