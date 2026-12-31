@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { api } from '@/lib/api'
 import { formatDateTime } from '@/lib/utils'
 import { usePermissionStore } from '@/features/rbac/use-permission-store'
-import { i18nReady } from '@/i18n/i18n'
+import { coreDictionaryReady, i18n, i18nReady } from '@/i18n/i18n'
 import { renderWithProviders } from '@/test/test-utils'
 
 import { GIFT_EVENT_REFRESH_MS, type GiftEventState } from './gift-event-api'
@@ -102,12 +102,15 @@ describe('GiftEventPage', () => {
     expect(screen.getByText('5,678')).toBeInTheDocument()
     expect(screen.getByText(formatDateTime(state.startDate))).toBeInTheDocument()
     expect(screen.getByText(formatDateTime(state.drawAt))).toBeInTheDocument()
+    // Tournament times are declared in Moscow time.
+    expect(screen.getByText('Tournament times are shown in Moscow time (MSK).')).toBeInTheDocument()
 
-    // Rules promise no real rewards.
+    // Rules promise no real rewards and no subscription-panel coupling.
     expect(screen.getByText('Rules')).toBeInTheDocument()
     expect(
       screen.getByText('No subscription days, points or promo codes are credited.'),
     ).toBeInTheDocument()
+    expect(screen.getByText(/does not touch the subscriptions panel/i)).toBeInTheDocument()
     expect(screen.getByText(/training progress does not carry over/i)).toBeInTheDocument()
 
     // The live board.
@@ -195,7 +198,7 @@ describe('GiftEventPage', () => {
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent('The game is over')
     expect(notice).toHaveTextContent(
-      `The game deadline has passed (results were due ${formatDateTime(state.drawAt)}). Training can no longer be turned on.`,
+      `The game deadline has passed: results were due ${formatDateTime(state.drawAt)} MSK. Training can no longer be turned on.`,
     )
     expect(screen.getByText('Deadline passed')).toBeInTheDocument()
     expect(screen.getByText('Training is off')).toBeInTheDocument()
@@ -317,6 +320,64 @@ describe('GiftEventPage', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(screen.getByRole('switch', { name: 'Training' })).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('Training is off')).toBeInTheDocument()
+  })
+
+  it('does not let a stale in-flight read overwrite the confirmed toggle answer', async () => {
+    // A background read that started before the POST answers after it with
+    // the old state: without cancelling reads on write, the switch would flip
+    // back to "off" even though the server had already confirmed "on".
+    let resolveStaleRead: ((value: { data: GiftEventState }) => void) | null = null
+    vi.spyOn(api, 'get')
+      .mockImplementationOnce(async () => ({ data: giftState({ enabled: false }) }))
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleRead = resolve
+          }),
+      )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async () => ({ data: giftState({ enabled: true }) }))
+    renderWithProviders(<GiftEventPage />)
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await settle()
+      expect(screen.getByRole('switch', { name: 'Training' })).toHaveAttribute('aria-checked', 'false')
+
+      // Start a live read (Refresh) and leave it unanswered.
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(resolveStaleRead).not.toBeNull()
+
+      // Toggle while that read is still in flight.
+      fireEvent.click(screen.getByRole('switch', { name: 'Training' }))
+      await settle()
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on' }),
+      )
+      await settle()
+      expect(post).toHaveBeenCalledWith('/admin/gift-event', { enabled: true })
+      expect(screen.getByRole('switch', { name: 'Training' })).toHaveAttribute('aria-checked', 'true')
+
+      // Now the stale read answers with the old "off" state.
+      await act(async () => {
+        resolveStaleRead?.({ data: giftState({ enabled: false }) })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await settle()
+
+      expect(screen.getByRole('switch', { name: 'Training' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByText('Training is on')).toBeInTheDocument()
+      expect(toastMock.success).toHaveBeenCalledWith('Training turned on')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('draws no more than twenty places even when the server sends more', async () => {
@@ -449,5 +510,25 @@ describe('GiftEventPage', () => {
     expect(alert).toHaveTextContent('Could not refresh the top')
     expect(screen.getByText('Иван')).toBeInTheDocument()
     expect(screen.getByText('1,234')).toBeInTheDocument()
+  })
+
+  it('names the Moscow zone in Russian as МСК, not the English abbreviation', async () => {
+    await coreDictionaryReady('ru')
+    await act(async () => {
+      await i18n.changeLanguage('ru')
+    })
+    try {
+      serve(giftState())
+      renderWithProviders(<GiftEventPage />)
+
+      expect(await screen.findByRole('heading', { name: 'Подари подарок' })).toBeInTheDocument()
+      expect(
+        await screen.findByText('Сроки турнира указаны по московскому времени (МСК).'),
+      ).toBeInTheDocument()
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    }
   })
 })

@@ -64,6 +64,18 @@ function formatClock(timestamp: number): string {
 }
 
 /**
+ * Tournament time is published in Moscow time, so the deadline line is exact
+ * about what is counted: the date-time and, once, which zone it is read in.
+ */
+function formatTournamentTime(timestamp: string | null | undefined): string {
+  return formatDateTime(timestamp)
+}
+
+function tournamentZoneLabel(): string {
+  return activeLocale().startsWith('ru') ? 'МСК' : 'MSK'
+}
+
+/**
  * «Подари подарок» — the operator's side of the embedded game.
  *
  * The page controls one thing, because the server exposes one thing: whether
@@ -137,10 +149,17 @@ function GiftEventWorkspace() {
   })
 
   const toggle = useMutation({
-    mutationFn: (enabled: boolean) => setGiftEventEnabled(enabled),
+    mutationFn: async (enabled: boolean) => {
+      // Stop live reads for the length of the write: a GET answered from
+      // before the POST would otherwise overwrite the confirmed state.
+      await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
+      return setGiftEventEnabled(enabled)
+    },
     onSuccess: (state) => {
       // Both endpoints answer with the full state, so the screen follows the
-      // server's word, not the value the operator clicked.
+      // server's word, not the value the operator clicked. `isFetching` is 0
+      // here (reads were cancelled above), so this write cannot be reverted
+      // by an in-flight stale read; the 15s interval then re-reads as usual.
       queryClient.setQueryData(giftEventQueryKey, state)
       toast.success(
         state.enabled ? t('giftEventPage.toast.enabled') : t('giftEventPage.toast.disabled'),
@@ -221,7 +240,10 @@ function GiftEventWorkspace() {
               <div className="space-y-0.5">
                 <p className="text-sm font-medium">{t('giftEventPage.finished.title')}</p>
                 <p className="text-xs">
-                  {t('giftEventPage.finished.description', { time: formatDateTime(state.drawAt) })}
+                  {t('giftEventPage.finished.description', {
+                    time: formatTournamentTime(state.drawAt),
+                    zone: tournamentZoneLabel(),
+                  })}
                 </p>
               </div>
             </div>
@@ -302,14 +324,17 @@ function GiftEventWorkspace() {
             <StatTile
               icon={CalendarClock}
               label={t('giftEventPage.dates.start')}
-              value={formatDateTime(state.startDate)}
+              value={formatTournamentTime(state.startDate)}
             />
             <StatTile
               icon={Trophy}
               label={t('giftEventPage.dates.draw')}
-              value={formatDateTime(state.drawAt)}
+              value={formatTournamentTime(state.drawAt)}
             />
           </div>
+          <p className="text-xs text-muted-foreground">
+            {t('giftEventPage.dates.zoneNote', { zone: tournamentZoneLabel() })}
+          </p>
 
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
             <Card>
@@ -377,36 +402,45 @@ function GiftEventWorkspace() {
                     {t('giftEventPage.top.empty')}
                   </p>
                 ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-20">
-                          {t('giftEventPage.top.columns.place')}
-                        </TableHead>
-                        <TableHead>{t('giftEventPage.top.columns.name')}</TableHead>
-                        <TableHead className="text-right">
-                          {t('giftEventPage.top.columns.catches')}
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {top.map((entry, index) => (
-                        <TableRow key={`${entry.place}-${entry.name}-${index}`}>
-                          <TableCell className="font-medium tabular-nums">
-                            {entry.place}
-                          </TableCell>
-                          <TableCell className="font-medium">
-                            {entry.name.trim() === ''
-                              ? t('giftEventPage.top.unnamed')
-                              : entry.name}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatCount(entry.catches)}
-                          </TableCell>
+                  // Small screens read the board by swiping the rows sideways;
+                  // the keyboard can do the same once the region is focusable.
+                  <div
+                    className="overflow-x-auto"
+                    tabIndex={0}
+                    role="region"
+                    aria-label={t('giftEventPage.top.title')}
+                  >
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-20">
+                            {t('giftEventPage.top.columns.place')}
+                          </TableHead>
+                          <TableHead>{t('giftEventPage.top.columns.name')}</TableHead>
+                          <TableHead className="text-right">
+                            {t('giftEventPage.top.columns.catches')}
+                          </TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {top.map((entry, index) => (
+                          <TableRow key={`${entry.place}-${entry.name}-${index}`}>
+                            <TableCell className="font-medium tabular-nums">
+                              {entry.place}
+                            </TableCell>
+                            <TableCell className="font-medium">
+                              {entry.name.trim() === ''
+                                ? t('giftEventPage.top.unnamed')
+                                : entry.name}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {formatCount(entry.catches)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
                 )}
               </CardContent>
             </Card>

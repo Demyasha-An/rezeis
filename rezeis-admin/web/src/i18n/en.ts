@@ -7064,7 +7064,8 @@ export const en = {
     },
     finished: {
       title: 'The game is over',
-      description: 'The game deadline has passed (results were due {{time}}). Training can no longer be turned on.',
+      description:
+        'The game deadline has passed: results were due {{time}} {{zone}}. Training can no longer be turned on.',
     },
     controls: {
       switchLabel: 'Training',
@@ -7080,6 +7081,7 @@ export const en = {
     dates: {
       start: 'Starts',
       draw: 'Results',
+      zoneNote: 'Tournament times are shown in Moscow time ({{zone}}).',
     },
     top: {
       title: 'Training top 20',
@@ -7099,7 +7101,7 @@ export const en = {
       title: 'Rules',
       safe: 'Safe training only: gifts, catches and the leaderboard are for practice.',
       noAccruals: 'No subscription days, points or promo codes are credited.',
-      noSubscriptionPanel: 'Players must sign in. Training does not check subscriptions or channel membership.',
+      noSubscriptionPanel: 'This page does not touch the subscriptions panel: it only controls training.',
       noCarryOver: 'Training progress does not carry over to the tournament; there are no real rewards.',
       serverJudged: 'The server verifies each throw. The score includes hits in completed rounds and streak bonuses.',
     },

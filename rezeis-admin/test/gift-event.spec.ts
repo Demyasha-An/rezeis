@@ -46,6 +46,7 @@ function fixture() {
       aggregate: () => ({ _count: rows.size, _sum: { attempts: null } }),
       count: () => 0,
       findMany: () => [],
+      findUnique: ({ where }: { where: { userId: string } }) => rows.get(where.userId) ?? null,
       createMany: ({ data }: { data: { userId: string; state: GameState }[] }) => {
         const row = data[0];
         if (!rows.has(row.userId)) rows.set(row.userId, { id: rows.size + 1, state: row.state });
@@ -79,6 +80,13 @@ test('gift training closes at 20:00 Moscow without switching to real prizes', as
   await assert.rejects(game.configure({ enabled: true }), BadRequestException);
   assert.deepEqual(await play({ type: 'roundStart' }), { error: 'draw_closed' });
   assert.deepEqual(await play({ type: 'tap' }), { error: 'draw_closed' });
+  assert.deepEqual(await game.play({ accountId: 'new-player', action: 'bootstrap' }), {
+    error: 'draw_closed',
+  });
+  assert.deepEqual(await game.play({ accountId: 'alice', action: 'status' }), { enabled: true });
+  assert.deepEqual(await game.play({ accountId: 'new-player', action: 'status' }), {
+    enabled: false,
+  });
   const after = await read('bootstrap');
   assert.ok('config' in after && after.config?.trainingOnly && !after.config.campaignActive);
   const prizes = await read('prizes');
@@ -92,6 +100,10 @@ test('gift training starts disabled, rejects fabricated rewards and user-supplie
   const { game, play, rows } = fixture();
   assert.deepEqual(await game.play({ accountId: 'alice', action: 'status' }), { enabled: false });
   assert.deepEqual(await play({ type: 'tap' }), { error: 'event_disabled' });
+  await assert.rejects(
+    game.play({ accountId: 'bad account', action: 'status' }),
+    BadRequestException,
+  );
   await assert.rejects(game.configure({ enabled: true, trainingOnly: false }), BadRequestException);
   await game.configure({ enabled: true });
   await assert.rejects(game.play({ accountId: 'blocked', action: 'bootstrap' }), NotFoundException);
@@ -136,4 +148,17 @@ test('gift training persists per account, counts completed attempts only and nev
   assert.deepEqual(await play({ type: 'roundFinish', seed }), { error: 'no_round' });
   await game.configure({ enabled: false });
   assert.deepEqual(await play({ type: 'tap' }), { error: 'event_disabled' });
+});
+
+test('gift training uses Moscow midnight for the daily attempt window', async (t) => {
+  let now = Date.parse('2027-01-03T20:59:59.999Z');
+  t.mock.method(Date, 'now', () => now);
+  const { game, play } = fixture();
+  await game.configure({ enabled: true });
+  await game.play({ accountId: 'alice', action: 'bootstrap' });
+  const first = await play({ type: 'roundStart' });
+  assert.ok('state' in first && first.state?.game.date === '2027-01-03');
+  now = Date.parse('2027-01-03T21:00:00Z');
+  const next = await play({ type: 'roundStart' });
+  assert.ok('state' in next && next.state?.game.date === '2027-01-04');
 });

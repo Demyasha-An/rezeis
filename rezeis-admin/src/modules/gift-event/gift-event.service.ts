@@ -15,7 +15,11 @@ const drawAt = '2027-01-12T20:00:00+03:00';
 const closesAt = Date.parse(drawAt);
 const seed = z.int().min(1).max(0xffffffff);
 const coordinate = z.number().min(0).max(1);
-const accountId = z.string().min(1).max(96);
+const accountId = z
+  .string()
+  .min(1)
+  .max(96)
+  .regex(/^[^\s\p{Cc}]+$/u);
 const command = z.union([
   z.strictObject({
     accountId,
@@ -61,6 +65,10 @@ export class GiftEventService {
 
   private enabled(db: Tx) {
     return db.giftEvent.findUnique({ where: { key } }).then((row) => row?.enabled ?? false);
+  }
+
+  private participant(db: Tx, id: string) {
+    return db.user.findFirst({ where: { id, ...participant }, select: { id: true } });
   }
 
   async summary() {
@@ -118,23 +126,29 @@ export class GiftEventService {
     const parsed = command.safeParse(input);
     if (!parsed.success) throw new BadRequestException('invalid_game_request');
     const cmd = parsed.data;
-    if (cmd.action === 'status') return { enabled: await this.enabled(this.db) };
     const userId = cmd.accountId;
+    if (cmd.action === 'status') {
+      if (!(await this.enabled(this.db)) || !(await this.participant(this.db, userId)))
+        return { enabled: false };
+      if (Date.now() < closesAt) return { enabled: true };
+      const player = await this.db.giftTrainingPlayer.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      return { enabled: !!player };
+    }
     return this.db.$transaction(async (tx) => {
       // Disabling the event waits for accepted moves, but players never lock one another.
       const [gate] = await tx.$queryRaw<{ enabled: boolean }[]>`
         SELECT enabled FROM gift_events WHERE key = ${key} FOR SHARE`;
       if (!gate?.enabled) return { error: 'event_disabled' };
-      const user = await tx.user.findFirst({
-        where: { id: userId, ...participant },
-        select: { id: true },
-      });
+      const user = await this.participant(tx, userId);
       if (!user) throw new NotFoundException();
       if (cmd.action === 'leaderboard') return this.board(tx, userId);
       if (cmd.action === 'prizes')
         return { list: content.prizes, drawAt, drawn: false, mine: null };
       if (cmd.action === 'subscription') return { status: 'disabled' };
-      if (cmd.action === 'bootstrap') {
+      if (cmd.action === 'bootstrap' && Date.now() < closesAt) {
         await tx.giftTrainingPlayer.createMany({
           data: [{ userId, state: stored(createInitialState(content)) }],
           skipDuplicates: true,
@@ -142,10 +156,11 @@ export class GiftEventService {
       }
       const [player] = await tx.$queryRaw<{ id: number; state: unknown }[]>`
         SELECT id, state FROM gift_training_players WHERE user_id = ${userId} FOR UPDATE`;
-      if (!player) return { error: 'bootstrap_required' };
       const now = Date.now();
-      const date = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
       const active = now < closesAt;
+      if (!active && (!player || cmd.action === 'event')) return { error: 'draw_closed' };
+      if (!player) return { error: 'bootstrap_required' };
+      const date = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
       const previous = migrateState(content, player.state);
       if (cmd.action !== 'event') {
         const state = active ? visit(previous, date) : previous;
@@ -169,7 +184,6 @@ export class GiftEventService {
           },
         };
       }
-      if (!active) return { error: 'draw_closed' };
       const event =
         cmd.event.type === 'roundStart'
           ? { ...cmd.event, now, date, seed: randomInt(1, 0x100000000) }
