@@ -3,12 +3,12 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { api } from '@/lib/api'
-import { formatDateTime } from '@/lib/utils'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { usePermissionStore } from '@/features/rbac/use-permission-store'
 import { coreDictionaryReady, i18n, i18nReady } from '@/i18n/i18n'
 import { renderWithProviders } from '@/test/test-utils'
 
-import { GIFT_EVENT_REFRESH_MS, type GiftEventState } from './gift-event-api'
+import { GIFT_EVENT_REFRESH_MS, giftEventQueryKey, type GiftEventState } from './gift-event-api'
 import GiftEventPage from './gift-event-page'
 
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
@@ -19,7 +19,7 @@ vi.mock('sonner', () => ({ toast: toastMock }))
  * training of the embedded game. One switch, confirmed first; everything else
  * is read from `GET /api/admin/gift-event` — mode, rules, dates, stats and the
  * live top 20. After the deadline (`campaignActive: false`) the page shows the
- * game as over and only lets an enabled training be turned off.
+ * game as over and read-only regardless of the stored flag.
  *
  * The panel speaks English in these tests (the test storage has no locale).
  */
@@ -28,8 +28,8 @@ function giftState(overrides: Partial<GiftEventState> = {}): GiftEventState {
     enabled: false,
     campaignActive: true,
     trainingOnly: true,
-    startDate: '2027-01-02T00:00:00+03:00',
-    drawAt: '2027-01-12T20:00:00+03:00',
+    startDate: '2027-01-01T21:00:00Z',
+    drawAt: '2027-01-12T17:00:00Z',
     players: 1234,
     attempts: 5678,
     top: [
@@ -100,8 +100,8 @@ describe('GiftEventPage', () => {
     // Stats and dates.
     expect(screen.getByText('1,234')).toBeInTheDocument()
     expect(screen.getByText('5,678')).toBeInTheDocument()
-    expect(screen.getByText(formatDateTime(state.startDate))).toBeInTheDocument()
-    expect(screen.getByText(formatDateTime(state.drawAt))).toBeInTheDocument()
+    expect(screen.getByText('Jan 2, 2027, 00:00')).toBeInTheDocument()
+    expect(screen.getByText('Jan 12, 2027, 20:00')).toBeInTheDocument()
     // Tournament times are declared in Moscow time.
     expect(screen.getByText('Tournament times are shown in Moscow time (MSK).')).toBeInTheDocument()
 
@@ -187,8 +187,8 @@ describe('GiftEventPage', () => {
     expect(toastMock.success).toHaveBeenCalledWith('Training turned off')
   })
 
-  it('shows the game as over and does not offer to turn training on after the deadline', async () => {
-    const state = giftState({ campaignActive: false, enabled: false })
+  it.each([false, true])('is read-only after the deadline with enabled=%s', async (enabled) => {
+    const state = giftState({ campaignActive: false, enabled })
     const get = serve(state)
     const post = vi.spyOn(api, 'post').mockImplementation(async () => ({ data: state }))
     const user = userEvent.setup()
@@ -198,13 +198,11 @@ describe('GiftEventPage', () => {
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent('The game is over')
     expect(notice).toHaveTextContent(
-      `The game deadline has passed: results were due ${formatDateTime(state.drawAt)} MSK. Training can no longer be turned on.`,
+      'Tournament results were scheduled for Jan 12, 2027, 20:00 MSK. Training has ended.',
     )
     expect(screen.getByText('Deadline passed')).toBeInTheDocument()
-    expect(screen.getByText('Training is off')).toBeInTheDocument()
-    expect(
-      screen.getByText('The game is over: training can no longer be turned on.'),
-    ).toBeInTheDocument()
+    expect(screen.queryByText('Training is on')).not.toBeInTheDocument()
+    expect(screen.getByText('Read only. Players cannot start new attempts.')).toBeInTheDocument()
 
     // Turning on is not offered: the switch is off and locked, a click opens nothing.
     const toggle = screen.getByRole('switch', { name: 'Training' })
@@ -220,61 +218,12 @@ describe('GiftEventPage', () => {
     expect(screen.getByText('Иван')).toBeInTheDocument()
   })
 
-  it('still lets an enabled training be turned off after the game is over', async () => {
-    serve(giftState({ campaignActive: false, enabled: true }))
-    const post = vi
-      .spyOn(api, 'post')
-      .mockImplementation(async () => ({ data: giftState({ campaignActive: false, enabled: false }) }))
-    const user = userEvent.setup()
-    renderWithProviders(<GiftEventPage />)
-
-    expect(await screen.findByRole('status')).toHaveTextContent('The game is over')
-    expect(screen.getByText('Deadline passed')).toBeInTheDocument()
-    expect(screen.getByText('Training is on')).toBeInTheDocument()
-    expect(
-      screen.getByText('The game is over, but training is still on. It can be turned off.'),
-    ).toBeInTheDocument()
-
-    // The switch is still operable, because the server has training on.
-    const toggle = screen.getByRole('switch', { name: 'Training' })
-    expect(toggle).toBeEnabled()
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
-
-    await user.click(toggle)
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('Turn training off?')).toBeInTheDocument()
-    expect(
-      within(dialog).getByText(
-        'The game is already over. Once training is off, it cannot be turned back on.',
-      ),
-    ).toBeInTheDocument()
-    expect(post).not.toHaveBeenCalled()
-
-    await user.click(within(dialog).getByRole('button', { name: 'Turn off' }))
-
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/admin/gift-event', { enabled: false }))
-    expect(post).toHaveBeenCalledTimes(1)
-    expect(post.mock.calls[0]?.[1]).toStrictEqual({ enabled: false })
-    expect(toastMock.success).toHaveBeenCalledWith('Training turned off')
-
-    // The answer is off and over: the switch is now locked in the off position.
-    await waitFor(() => {
-      const next = screen.getByRole('switch', { name: 'Training' })
-      expect(next).toHaveAttribute('aria-checked', 'false')
-      expect(next).toBeDisabled()
-    })
-    expect(screen.getByText('Training is off')).toBeInTheDocument()
-    expect(
-      screen.getByText('The game is over: training can no longer be turned on.'),
-    ).toBeInTheDocument()
-  })
-
-  it('drops a pending enable confirmation when the deadline passes before it is confirmed', async () => {
+  it.each([false, true])('drops confirmation at the deadline with enabled=%s', async (enabled) => {
     vi.useFakeTimers()
     try {
       vi.spyOn(api, 'get')
-        .mockImplementationOnce(async () => ({ data: giftState({ campaignActive: true, enabled: false }) }))
-        .mockImplementation(async () => ({ data: giftState({ campaignActive: false, enabled: false }) }))
+        .mockImplementationOnce(async () => ({ data: giftState({ enabled }) }))
+        .mockImplementation(async () => ({ data: giftState({ campaignActive: false, enabled }) }))
       const post = vi
         .spyOn(api, 'post')
         .mockImplementation(async () => ({ data: giftState({ campaignActive: false, enabled: false }) }))
@@ -286,7 +235,7 @@ describe('GiftEventPage', () => {
       await settle()
       fireEvent.click(screen.getByRole('switch', { name: 'Training' }))
       await settle()
-      expect(within(screen.getByRole('alertdialog')).getByText('Turn training on?')).toBeInTheDocument()
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument()
 
       // The next live read reports that the deadline has passed.
       await act(async () => {
@@ -320,6 +269,61 @@ describe('GiftEventPage', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(screen.getByRole('switch', { name: 'Training' })).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('Training is off')).toBeInTheDocument()
+  })
+
+  it('pauses reads during POST, discards a competing read and resumes polling', async () => {
+    vi.useFakeTimers()
+    try {
+      const get = serve(giftState())
+      const client = new QueryClient()
+      let finishWrite!: () => void
+      const pending = new Promise<void>((resolve) => { finishWrite = resolve })
+      vi.spyOn(api, 'post').mockImplementation(async () => {
+        await pending
+        return { data: giftState({ enabled: true, players: 777 }) }
+      })
+      renderWithProviders(
+        <QueryClientProvider client={client}>
+          <GiftEventPage />
+        </QueryClientProvider>,
+      )
+      await settle()
+      fireEvent.click(screen.getByRole('switch'))
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+      await settle()
+      const refresh = screen.getByRole('button', { name: 'Refresh' })
+      expect(refresh).toBeDisabled()
+      fireEvent.click(refresh)
+      await act(async () => { await vi.advanceTimersByTimeAsync(GIFT_EVENT_REFRESH_MS * 2) })
+      expect(get).toHaveBeenCalledTimes(1)
+
+      // Simulate another consumer reading the same cache key during the write.
+      let finishRead!: () => void
+      const lateRead = new Promise<void>((resolve) => { finishRead = resolve })
+      const competing = client.fetchQuery({
+        queryKey: giftEventQueryKey,
+        staleTime: 0,
+        queryFn: async () => {
+          await lateRead
+          return giftState()
+        },
+      }).catch(() => undefined)
+      finishWrite()
+      await settle()
+      expect(screen.getByText('777')).toBeInTheDocument()
+      finishRead()
+      await competing
+      await settle()
+      expect(screen.getByRole('switch')).toBeChecked()
+      expect(screen.getByText('777')).toBeInTheDocument()
+      expect(refresh).toBeEnabled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(GIFT_EVENT_REFRESH_MS) })
+      await settle()
+      expect(get).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not let a stale in-flight read overwrite the confirmed toggle answer', async () => {
@@ -518,10 +522,14 @@ describe('GiftEventPage', () => {
       await i18n.changeLanguage('ru')
     })
     try {
-      serve(giftState())
+      serve(giftState({ campaignActive: false, enabled: true }))
       renderWithProviders(<GiftEventPage />)
 
       expect(await screen.findByRole('heading', { name: 'Подари подарок' })).toBeInTheDocument()
+      expect(await screen.findByRole('status')).toHaveTextContent('12 янв. 2027 г., 20:00 МСК')
+      expect(screen.getByText('2 янв. 2027 г., 00:00')).toBeInTheDocument()
+      expect(screen.getByRole('switch')).toBeDisabled()
+      expect(screen.queryByText('Тренировки включены')).not.toBeInTheDocument()
       expect(
         await screen.findByText('Сроки турнира указаны по московскому времени (МСК).'),
       ).toBeInTheDocument()

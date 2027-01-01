@@ -251,6 +251,8 @@ Historical P0.3 triage notes retained for context:
 
 ## Internet Research Used
 
+- 2027-01-01 — Gift event rollout: [Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up.md), scoped `--no-deps` and `--wait` health checks for the application services.
+
 - Gift event (fork only): https://docs.nestjs.com/guards — controller-level guards on both admin and internal endpoints.
 
 - Profile delivery (2026-12-14): https://tanstack.com/query/latest/docs/framework/react/reference/functions/useQuery — foreground polling, visibility and cache lifetime.

@@ -39,8 +39,10 @@ function fixture() {
       },
     },
     user: {
-      findFirst: ({ where }: { where: { id: string } }) =>
-        where.id === 'blocked' ? null : { id: where.id },
+      findFirst: ({ where }: { where: { id: string } }) => {
+        assert.deepEqual(where, { id: where.id, isBlocked: false, anonymizedAt: null });
+        return ['blocked', 'anonymous', 'missing'].includes(where.id) ? null : { id: where.id };
+      },
     },
     giftTrainingPlayer: {
       aggregate: () => ({ _count: rows.size, _sum: { attempts: null } }),
@@ -63,23 +65,34 @@ function fixture() {
     $transaction: (fn: (db: typeof tx) => unknown) => fn(tx),
   } as unknown as PrismaService);
   const play = (event: unknown) => game.play({ accountId: 'alice', action: 'event', event });
-  return { game, rows, play };
+  return { game, rows, play, players: tx.giftTrainingPlayer };
 }
 
 test('gift training closes at 20:00 Moscow without switching to real prizes', async (t) => {
   const end = Date.parse('2027-01-12T17:00:00Z');
   let now = end - 1;
   t.mock.method(Date, 'now', () => now);
-  const { game, play } = fixture();
+  const { game, play, rows } = fixture();
   await game.configure({ enabled: true });
   const read = (action: string) => game.play({ accountId: 'alice', action });
   const before = await read('bootstrap');
   assert.ok('config' in before && before.config?.trainingOnly && before.config.campaignActive);
+  await play({ type: 'roundStart' });
+  const state = structuredClone(rows.get('alice')!.state);
+  const seed = state.game.round!.seed;
   now = end;
   assert.equal((await game.summary()).campaignActive, false);
   await assert.rejects(game.configure({ enabled: true }), BadRequestException);
   assert.deepEqual(await play({ type: 'roundStart' }), { error: 'draw_closed' });
   assert.deepEqual(await play({ type: 'tap' }), { error: 'draw_closed' });
+  assert.deepEqual(await play({ type: 'roundFinish', seed }), { error: 'draw_closed' });
+  assert.deepEqual(await play({ type: 'throw', seed, time: 0, x: 0, y: 1 }), {
+    error: 'draw_closed',
+  });
+  assert.deepEqual(
+    await game.play({ accountId: 'bob', action: 'event', event: { type: 'tap' } }),
+    { error: 'draw_closed' },
+  );
   assert.deepEqual(await game.play({ accountId: 'new-player', action: 'bootstrap' }), {
     error: 'draw_closed',
   });
@@ -87,12 +100,18 @@ test('gift training closes at 20:00 Moscow without switching to real prizes', as
   assert.deepEqual(await game.play({ accountId: 'new-player', action: 'status' }), {
     enabled: false,
   });
+  assert.equal(rows.size, 1);
+  rows.set('blocked', rows.get('alice')!);
+  assert.deepEqual(await game.play({ accountId: 'blocked', action: 'status' }), { enabled: false });
+  now += 86_400_000;
   const after = await read('bootstrap');
+  assert.deepEqual(rows.get('alice')!.state, state);
   assert.ok('config' in after && after.config?.trainingOnly && !after.config.campaignActive);
   const prizes = await read('prizes');
   assert.ok('drawn' in prizes && prizes.drawn === false && prizes.mine === null);
   assert.deepEqual(await read('subscription'), { status: 'disabled' });
   assert.equal((await game.configure({ enabled: false })).enabled, false);
+  assert.deepEqual(await read('status'), { enabled: false });
 });
 
 test('gift training starts disabled, rejects fabricated rewards and user-supplied time', async (t) => {
@@ -106,12 +125,24 @@ test('gift training starts disabled, rejects fabricated rewards and user-supplie
   );
   await assert.rejects(game.configure({ enabled: true, trainingOnly: false }), BadRequestException);
   await game.configure({ enabled: true });
-  await assert.rejects(game.play({ accountId: 'blocked', action: 'bootstrap' }), NotFoundException);
+  assert.deepEqual(await game.play({ accountId: 'alice', action: 'status' }), { enabled: true });
+  for (const accountId of ['blocked', 'anonymous', 'missing']) {
+    assert.deepEqual(await game.play({ accountId, action: 'status' }), { enabled: false });
+    await assert.rejects(game.play({ accountId, action: 'bootstrap' }), NotFoundException);
+  }
+  for (const accountId of ['', ' ', ' alice', 'a\0b', 'a'.repeat(97), 42]) {
+    await assert.rejects(game.play({ accountId, action: 'status' }), BadRequestException);
+  }
   for (const bad of [
     { type: 'referral' },
     { type: 'tap', now: 1 },
     { type: 'roundStart', seed: 42 },
     { type: 'invited' },
+    { type: 'roundFinish', seed: 0 },
+    { type: 'roundFinish', seed: 0x100000000 },
+    { type: 'roundFinish', seed: '1' },
+    { type: 'throw', seed: 1, time: 1, x: -0.01, y: 1 },
+    { type: 'throw', seed: 1, time: 31, x: 0, y: 1 },
   ]) {
     await assert.rejects(play(bad), BadRequestException);
   }
@@ -161,4 +192,86 @@ test('gift training uses Moscow midnight for the daily attempt window', async (t
   now = Date.parse('2027-01-03T21:00:00Z');
   const next = await play({ type: 'roundStart' });
   assert.ok('state' in next && next.state?.game.date === '2027-01-04');
+  assert.equal(next.state.game.attempts, 1);
+  assert.equal(next.state.streak.days, 2);
+});
+
+test('another tab cannot replace an active round or consume an attempt', async (t) => {
+  let now = Date.parse('2027-01-03T10:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const { game, play, rows } = fixture();
+  await game.configure({ enabled: true });
+  await game.play({ accountId: 'alice', action: 'bootstrap' });
+  const start = () => play({ type: 'roundStart' });
+  await start();
+  const alice = rows.get('alice')!;
+  const original = structuredClone(alice.state);
+  assert.deepEqual(await start(), { error: 'round_active' });
+  now += 29_999;
+  assert.deepEqual(await start(), { error: 'round_active' });
+  assert.deepEqual(alice.state, original);
+  now++;
+  await start();
+  assert.equal(alice.state.game.attempts, 2);
+  const round = alice.state.game.round!;
+  assert.equal(round.started, now);
+  round.gifts = 0;
+  await play({ type: 'roundFinish', seed: round.seed });
+  assert.equal(alice.state.game.round, null);
+  await start();
+  assert.equal(alice.state.game.attempts, 3);
+  now += 30_000;
+  assert.deepEqual(await start(), { error: 'daily_limit' });
+});
+
+test('ranking breaks ties by time then id, including personal place outside top 20', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2027-01-03T10:00:00Z'));
+  const { game, players } = fixture();
+  await game.configure({ enabled: true });
+  const filter = { user: { isBlocked: false, anonymizedAt: null }, score: { not: null } };
+  const top = Array.from({ length: 20 }, (_, i) => ({
+    id: i + 1,
+    userId: `user-${i}`,
+    score: i < 18 ? 6 : 5,
+  }));
+  const scoredAt = new Date();
+  const mine = { id: 22, userId: 'alice', score: 5, scoredAt };
+  Object.assign(players, {
+    findMany: (args: unknown) => {
+      assert.deepEqual(args, {
+        where: filter,
+        take: 20,
+        orderBy: [{ score: 'desc' }, { scoredAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, userId: true, score: true },
+      });
+      return top;
+    },
+    findUnique: ({ where }: { where: { userId: string } }) => {
+      assert.equal(where.userId, 'alice');
+      return mine;
+    },
+    count: ({ where }: { where: { OR?: unknown[] } }) => {
+      if (!where.OR) {
+        assert.deepEqual(where, filter);
+        return 23;
+      }
+      assert.deepEqual(where, {
+        ...filter,
+        OR: [
+          { score: { gt: 5 } },
+          { score: 5, scoredAt: { lt: scoredAt } },
+          { score: 5, scoredAt, id: { lt: 22 } },
+        ],
+      });
+      return 21;
+    },
+  });
+  const board = (accountId: string) => game.play({ accountId, action: 'leaderboard' });
+  const inside = await board('user-19');
+  assert.ok('top' in inside && inside.top?.length === 20);
+  assert.deepEqual(inside.me, inside.top[19]);
+  assert.equal(inside.me?.place, 20);
+  const outside = await board('alice');
+  assert.ok('top' in outside && outside.total === 23);
+  assert.deepEqual(outside.me, { place: 22, name: 'Игрок №22', catches: 5 });
 });

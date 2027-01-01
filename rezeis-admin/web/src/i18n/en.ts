@@ -7053,7 +7053,7 @@ export const en = {
     mode: {
       title: 'Current mode',
       training: 'Safe training',
-      trainingHint: 'The game runs as training only: no real credits are issued and the subscriptions panel is not queried.',
+      trainingHint: 'Training results do not count toward the tournament. No real rewards are issued.',
       other: 'Not a training mode',
       otherHint: 'The server did not confirm the training mode.',
     },
@@ -7065,14 +7065,13 @@ export const en = {
     finished: {
       title: 'The game is over',
       description:
-        'The game deadline has passed: results were due {{time}} {{zone}}. Training can no longer be turned on.',
+        'Tournament results were scheduled for {{time}} {{zone}}. Training has ended.',
     },
     controls: {
       switchLabel: 'Training',
       hintOn: 'Training is on: players can take attempts and their results go to the training leaderboard.',
       hintOff: 'Training is off: players cannot start an attempt.',
-      hintFinishedOn: 'The game is over, but training is still on. It can be turned off.',
-      hintFinishedOff: 'The game is over: training can no longer be turned on.',
+      hintFinished: 'Read only. Players cannot start new attempts.',
     },
     stats: {
       players: 'Players',
@@ -7111,7 +7110,6 @@ export const en = {
       enableAction: 'Turn on',
       disableTitle: 'Turn training off?',
       disableBody: 'Players will not be able to start a training attempt until training is turned on again.',
-      disableFinishedBody: 'The game is already over. Once training is off, it cannot be turned back on.',
       disableAction: 'Turn off',
       working: 'Saving…',
     },

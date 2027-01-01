@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 import { getErrorMessage } from '@/lib/http-errors'
-import { activeLocale, cn, formatDateTime } from '@/lib/utils'
+import { activeLocale, cn } from '@/lib/utils'
 import { holdsPermission, usePermissionStore } from '@/features/rbac/use-permission-store'
 import {
   AlertDialog,
@@ -52,7 +52,7 @@ const REQUIRED_PERMISSION = 'settings:edit'
 /** Which sentence under the switch matches the server's state. */
 function controlHintKey(state: GiftEventState): string {
   if (state.campaignActive) return state.enabled ? 'hintOn' : 'hintOff'
-  return state.enabled ? 'hintFinishedOn' : 'hintFinishedOff'
+  return 'hintFinished'
 }
 
 function formatCount(value: number): string {
@@ -60,7 +60,9 @@ function formatCount(value: number): string {
 }
 
 function formatClock(timestamp: number): string {
-  return new Intl.DateTimeFormat(activeLocale(), { timeStyle: 'medium' }).format(timestamp)
+  return new Intl.DateTimeFormat(activeLocale(), {
+    timeZone: 'Europe/Moscow', timeStyle: 'medium', hourCycle: 'h23',
+  }).format(timestamp) + ` ${tournamentZoneLabel()}`
 }
 
 /**
@@ -68,7 +70,14 @@ function formatClock(timestamp: number): string {
  * about what is counted: the date-time and, once, which zone it is read in.
  */
 function formatTournamentTime(timestamp: string | null | undefined): string {
-  return formatDateTime(timestamp)
+  const date = new Date(timestamp ?? '')
+  if (!Number.isFinite(date.getTime())) return '—'
+  return new Intl.DateTimeFormat(activeLocale(), {
+    timeZone: 'Europe/Moscow',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    hourCycle: 'h23',
+  }).format(date)
 }
 
 function tournamentZoneLabel(): string {
@@ -87,9 +96,7 @@ function tournamentZoneLabel(): string {
  * points or promo codes, and the tab never talks to the subscriptions panel.
  *
  * Once the server reports `campaignActive: false` the page says the game is
- * over and stops offering to turn training on; turning an enabled training
- * off is the one move that stays available, because the deadline does not
- * clear the flag by itself.
+ * over and read-only, even if the stored switch is still on.
  */
 export default function GiftEventPage() {
   const { t } = useTranslation()
@@ -141,13 +148,6 @@ function GiftEventWorkspace() {
   // dialog. The switch keeps showing the server's answer until the POST lands.
   const [request, setRequest] = useState<boolean | null>(null)
 
-  const giftEvent = useQuery({
-    queryKey: giftEventQueryKey,
-    queryFn: getGiftEvent,
-    refetchInterval: GIFT_EVENT_REFRESH_MS,
-    refetchIntervalInBackground: false,
-  })
-
   const toggle = useMutation({
     mutationFn: async (enabled: boolean) => {
       // Stop live reads for the length of the write: a GET answered from
@@ -155,14 +155,14 @@ function GiftEventWorkspace() {
       await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
       return setGiftEventEnabled(enabled)
     },
-    onSuccess: (state) => {
-      // Both endpoints answer with the full state, so the screen follows the
-      // server's word, not the value the operator clicked. `isFetching` is 0
-      // here (reads were cancelled above), so this write cannot be reverted
-      // by an in-flight stale read; the 15s interval then re-reads as usual.
+    onSuccess: async (state) => {
+      // Another observer may have started a read while the POST was pending.
+      await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
       queryClient.setQueryData(giftEventQueryKey, state)
       toast.success(
-        state.enabled ? t('giftEventPage.toast.enabled') : t('giftEventPage.toast.disabled'),
+        !state.campaignActive
+          ? t('giftEventPage.finished.title')
+          : state.enabled ? t('giftEventPage.toast.enabled') : t('giftEventPage.toast.disabled'),
       )
       setRequest(null)
     },
@@ -174,23 +174,27 @@ function GiftEventWorkspace() {
     },
   })
 
+  const giftEvent = useQuery({
+    queryKey: giftEventQueryKey,
+    queryFn: getGiftEvent,
+    enabled: !toggle.isPending,
+    // Re-enabling the observer must not immediately replace the POST response.
+    staleTime: GIFT_EVENT_REFRESH_MS,
+    refetchInterval: toggle.isPending ? false : GIFT_EVENT_REFRESH_MS,
+    refetchIntervalInBackground: false,
+  })
+  const refreshDisabled = toggle.isPending || giftEvent.isFetching
   const state = giftEvent.data
   const top = topTwenty(state)
   const seconds = Math.round(GIFT_EVENT_REFRESH_MS / 1000)
 
-  // What the open confirmation is about. After the deadline only turning an
-  // enabled training off is offered; an enable confirmation that was already
-  // open disappears if the deadline passes while it waits, because the server
-  // would refuse the POST and the page must not offer it.
   const intent: 'enable' | 'disable' | null =
-    request === null ? null : request ? (state?.campaignActive ? 'enable' : null) : 'disable'
-
-  let confirmBody = t('giftEventPage.confirm.disableBody')
-  if (intent === 'enable') {
-    confirmBody = t('giftEventPage.confirm.enableBody')
-  } else if (state !== undefined && !state.campaignActive) {
-    confirmBody = t('giftEventPage.confirm.disableFinishedBody')
-  }
+    request === null || !state?.campaignActive || request === state.enabled
+      ? null
+      : request ? 'enable' : 'disable'
+  const confirmBody = intent === 'enable'
+    ? t('giftEventPage.confirm.enableBody')
+    : t('giftEventPage.confirm.disableBody')
 
   return (
     <div className="space-y-6">
@@ -217,6 +221,7 @@ function GiftEventWorkspace() {
             <Button
               variant="outline"
               className="gap-1.5"
+              disabled={refreshDisabled}
               onClick={() => void giftEvent.refetch()}
             >
               <RefreshCw
@@ -269,14 +274,15 @@ function GiftEventWorkspace() {
                       ? t('giftEventPage.mode.training')
                       : t('giftEventPage.mode.other')}
                   </Badge>
-                  {state.campaignActive ? null : (
+                  {!state.campaignActive ? (
                     <Badge variant="outline">{t('giftEventPage.status.finished')}</Badge>
+                  ) : (
+                    <Badge variant={state.enabled ? 'success' : 'secondary'}>
+                      {state.enabled
+                        ? t('giftEventPage.status.enabled')
+                        : t('giftEventPage.status.disabled')}
+                    </Badge>
                   )}
-                  <Badge variant={state.enabled ? 'success' : 'secondary'}>
-                    {state.enabled
-                      ? t('giftEventPage.status.enabled')
-                      : t('giftEventPage.status.disabled')}
-                  </Badge>
                 </div>
               </div>
 
@@ -289,20 +295,18 @@ function GiftEventWorkspace() {
                   >
                     {t('giftEventPage.controls.switchLabel')}
                   </Label>
-                  <p className="text-xs text-muted-foreground">
+                  <p id="gift-event-hint" className="text-xs text-muted-foreground">
                     {t(`giftEventPage.controls.${controlHintKey(state)}`)}
                   </p>
                 </div>
                 <Switch
                   id="gift-event-enabled"
                   aria-labelledby="gift-event-enabled-label"
-                  checked={state.enabled}
-                  // After the deadline a training that is already on can still
-                  // be turned off, but a training that is off stays off: the
-                  // server refuses enabling once `campaignActive` is false.
-                  disabled={toggle.isPending || (!state.campaignActive && !state.enabled)}
+                  aria-describedby="gift-event-hint"
+                  checked={state.campaignActive && state.enabled}
+                  disabled={toggle.isPending || !state.campaignActive}
                   onCheckedChange={(checked) => {
-                    if (checked && !state.campaignActive) return
+                    if (!state.campaignActive || toggle.isPending) return
                     setRequest(checked)
                   }}
                 />
@@ -366,7 +370,7 @@ function GiftEventWorkspace() {
                   variant="outline"
                   size="sm"
                   className="gap-1.5"
-                  disabled={giftEvent.isFetching}
+                  disabled={refreshDisabled}
                   onClick={() => void giftEvent.refetch()}
                 >
                   <RefreshCw
@@ -389,6 +393,7 @@ function GiftEventWorkspace() {
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-xs"
+                    disabled={refreshDisabled}
                     onClick={() => void giftEvent.refetch()}
                   >
                     {t('giftEventPage.error.retry')}

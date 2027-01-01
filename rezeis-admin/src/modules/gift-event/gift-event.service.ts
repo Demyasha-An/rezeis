@@ -184,6 +184,14 @@ export class GiftEventService {
           },
         };
       }
+      // Check under the player lock so concurrent tabs cannot spend two attempts.
+      const round = previous.game.round;
+      if (
+        cmd.event.type === 'roundStart' &&
+        round?.date === date &&
+        now - round.started < content.game.duration * 1000
+      )
+        return { error: 'round_active' };
       const event =
         cmd.event.type === 'roundStart'
           ? { ...cmd.event, now, date, seed: randomInt(1, 0x100000000) }
