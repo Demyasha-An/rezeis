@@ -7,6 +7,10 @@ import { applyEvent, visit } from './core/engine';
 import { createInitialState, migrateState } from './core/state';
 import { GiftAccessService } from './gift-access.service';
 import {
+  verifiedTelegramUsername,
+  type VerifiedTelegramUsernameSource,
+} from '../users/utils/verified-telegram-username.util';
+import {
   closesAt,
   content,
   creditReferral,
@@ -64,7 +68,15 @@ const command = z.union([
     ]),
   }),
 ]);
-const alias = (id: number) => `Игрок №${id}`;
+const nicknameFields = {
+  telegramId: true,
+  telegramUsername: true,
+  telegramUsernameTgId: true,
+} as const;
+function alias(id: number, user?: VerifiedTelegramUsernameSource) {
+  const nick = user && verifiedTelegramUsername(user)?.trim().replace(/^@/, '');
+  return nick && /^[A-Za-z0-9_]{1,32}$/.test(nick) ? `@${nick}` : `Игрок №${id}`;
+}
 type Tx = Prisma.TransactionClient;
 type Gate = { enabled: boolean; liveAt: Date | null; drawnAt: Date | null };
 type Eligible = Extract<Awaited<ReturnType<GiftAccessService['check']>>, { ok: true }>;
@@ -105,7 +117,10 @@ export class GiftEventService {
   }
 
   private participant(db: Tx, id: string) {
-    return db.user.findFirst({ where: { id, ...participant }, select: { id: true } });
+    return db.user.findFirst({
+      where: { id, ...participant },
+      select: { id: true, ...nicknameFields },
+    });
   }
 
   async summary(after = 0) {
@@ -142,19 +157,27 @@ export class GiftEventService {
       where,
       take: 20,
       orderBy: [{ score: 'desc' }, { scoredAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, userId: true, score: true },
+      select: { id: true, userId: true, score: true, user: { select: nicknameFields } },
     } satisfies Prisma.GiftTrainingPlayerFindManyArgs;
     const rows = live
       ? await db.giftLivePlayer.findMany(query)
       : await db.giftTrainingPlayer.findMany(query);
     const count = (where: Prisma.GiftTrainingPlayerWhereInput & Prisma.GiftLivePlayerWhereInput) =>
       live ? db.giftLivePlayer.count({ where }) : db.giftTrainingPlayer.count({ where });
-    const top = rows.map((r, i) => ({ place: i + 1, name: alias(r.id), catches: r.score! }));
+    const top = rows.map((r, i) => ({
+      place: i + 1,
+      name: alias(r.id, r.user),
+      catches: r.score!,
+    }));
     let me = top[rows.findIndex((r) => r.userId === userId)] ?? null;
     if (userId && !me) {
+      const personal = {
+        where: { userId },
+        select: { id: true, score: true, scoredAt: true, user: { select: nicknameFields } },
+      } as const;
       const mine = live
-        ? await db.giftLivePlayer.findUnique({ where: { userId } })
-        : await db.giftTrainingPlayer.findUnique({ where: { userId } });
+        ? await db.giftLivePlayer.findUnique(personal)
+        : await db.giftTrainingPlayer.findUnique(personal);
       if (mine?.scoredAt && mine.score !== null) {
         const ahead = await count({
           ...where,
@@ -164,7 +187,7 @@ export class GiftEventService {
             { score: mine.score, scoredAt: mine.scoredAt, id: { lt: mine.id } },
           ],
         });
-        me = { place: ahead + 1, name: alias(mine.id), catches: mine.score };
+        me = { place: ahead + 1, name: alias(mine.id, mine.user), catches: mine.score };
       }
     }
     return { top, me, total: await count(where) };
@@ -275,7 +298,7 @@ export class GiftEventService {
           await tx.giftTrainingPlayer.update({ where: { userId }, data: { state: stored(state) } });
         const start = gate.liveAt ? moscowDate(gate.liveAt.getTime()) : startDate;
         return {
-          player: { id: String(player.id), name: alias(player.id) },
+          player: { id: String(player.id), name: alias(player.id, user) },
           state,
           content,
           ...(live ? { subscription, ...(await dayTotals(tx, userId)) } : {}),

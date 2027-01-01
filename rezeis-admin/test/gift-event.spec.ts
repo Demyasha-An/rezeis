@@ -93,10 +93,9 @@ test('gift training closes at 20:00 Moscow without switching to real prizes', as
   assert.deepEqual(await play({ type: 'throw', seed, time: 0, x: 0, y: 1 }), {
     error: 'draw_closed',
   });
-  assert.deepEqual(
-    await game.play({ accountId: 'bob', action: 'event', event: { type: 'tap' } }),
-    { error: 'draw_closed' },
-  );
+  assert.deepEqual(await game.play({ accountId: 'bob', action: 'event', event: { type: 'tap' } }), {
+    error: 'draw_closed',
+  });
   assert.deepEqual(await game.play({ accountId: 'new-player', action: 'bootstrap' }), {
     error: 'draw_closed',
   });
@@ -239,16 +238,34 @@ test('ranking breaks ties by time then id, including personal place outside top 
     id: i + 1,
     userId: `user-${i}`,
     score: i < 18 ? 6 : 5,
+    user: {
+      telegramId: 7n,
+      telegramUsernameTgId: i === 0 ? 8n : 7n,
+      telegramUsername: '@player_name',
+    },
   }));
   const scoredAt = new Date();
-  const mine = { id: 22, userId: 'alice', score: 5, scoredAt };
+  const mine = {
+    id: 22,
+    userId: 'alice',
+    score: 5,
+    scoredAt,
+    user: { telegramId: 9n, telegramUsernameTgId: 9n, telegramUsername: 'alice' },
+  };
   Object.assign(players, {
     findMany: (args: unknown) => {
       assert.deepEqual(args, {
         where: filter,
         take: 20,
         orderBy: [{ score: 'desc' }, { scoredAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, userId: true, score: true },
+        select: {
+          id: true,
+          userId: true,
+          score: true,
+          user: {
+            select: { telegramId: true, telegramUsername: true, telegramUsernameTgId: true },
+          },
+        },
       });
       return top;
     },
@@ -277,7 +294,10 @@ test('ranking breaks ties by time then id, including personal place outside top 
   assert.ok('top' in inside && inside.top?.length === 20);
   assert.deepEqual(inside.me, inside.top[19]);
   assert.equal(inside.me?.place, 20);
+  assert.equal(inside.me?.name, '@player_name');
+  assert.equal(inside.top[0].name, 'Игрок №1');
+  assert.doesNotMatch(JSON.stringify(inside), /telegramId|userId/);
   const outside = await board('alice');
   assert.ok('top' in outside && outside.total === 23);
-  assert.deepEqual(outside.me, { place: 22, name: 'Игрок №22', catches: 5 });
+  assert.deepEqual(outside.me, { place: 22, name: '@alice', catches: 5 });
 });
