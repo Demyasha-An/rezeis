@@ -10,6 +10,6 @@
     { "id": "place-3", "places": [3, 3], "count": 1, "title": "Месяц расширенной подписки", "description": "Один месяц расширенной подписки.", "icon": "🥉", "benefit": { "type": "subscription", "months": 1 } },
     { "id": "places-4-6", "places": [4, 6], "count": 3, "title": "15 дней к подписке", "description": "Промокод на 15 дней к действующей подписке.", "icon": "🎁", "benefit": { "type": "days", "value": 15 } },
     { "id": "places-7-10", "places": [7, 10], "count": 4, "title": "7 дней к подписке", "description": "Промокод на 7 дней к действующей подписке.", "icon": "🎄", "benefit": { "type": "days", "value": 7 } },
-    { "id": "places-11-20", "places": [11, 20], "count": 10, "title": "Скидка 30% на продление", "description": "Промокод на скидку 30% при продлении подписки.", "icon": "🎟️", "benefit": { "type": "discount", "percent": 30 } }
+    { "id": "places-11-20", "places": [11, 20], "count": 10, "title": "Скидка 40% на продление", "description": "Промокод на скидку 40% при продлении подписки.", "icon": "🎟️", "benefit": { "type": "discount", "percent": 40 } }
   ]
 }

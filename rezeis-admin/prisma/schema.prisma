@@ -1961,6 +1961,8 @@ model NeixConnectCursor {
 model GiftEvent {
   key     String  @id
   enabled Boolean @default(false)
+  liveAt  DateTime? @map("live_at") @db.Timestamptz(3)
+  drawnAt DateTime? @map("drawn_at") @db.Timestamptz(3)
 
   @@map("gift_events")
 }
@@ -1978,7 +1980,57 @@ model GiftTrainingPlayer {
   @@map("gift_training_players")
 }
 
+model GiftLivePlayer {
+  id         Int       @id @default(autoincrement())
+  userId     String    @unique @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  state      Json
+  attempts   Int       @default(0)
+  score      Int?
+  scoredAt   DateTime? @map("scored_at") @db.Timestamptz(3)
+  refCode    String    @unique @map("ref_code")
+  inviterId  Int?      @map("inviter_id")
+  inviter    GiftLivePlayer? @relation("GiftInvites", fields: [inviterId], references: [id], onDelete: SetNull)
+  invitees   GiftLivePlayer[] @relation("GiftInvites")
+  referredAt DateTime? @map("referred_at") @db.Timestamptz(3)
+
+  @@index([inviterId])
+  @@index([score(sort: Desc), scoredAt, id])
+  @@map("gift_live_players")
+}
+
+model GiftDayClaim {
+  id             Int       @id @default(autoincrement())
+  userId         String    @map("user_id")
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date           String
+  days           Int
+  subscriptionId String    @map("subscription_id")
+  status         String    @default("pending")
+  approvedAt     DateTime? @map("approved_at") @db.Timestamptz(3)
+  approvedBy     String?   @map("approved_by")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([userId, date])
+  @@index([status, id])
+  @@map("gift_day_claims")
+}
+
+model GiftPrize {
+  id      Int    @id @default(autoincrement())
+  userId  String @unique @map("user_id")
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place   Int    @unique
+  prizeId String @map("prize_id")
+  code    String @unique
+
+  @@map("gift_prizes")
+}
+
 model User {
+  giftLivePlayer GiftLivePlayer?
+  giftDayClaims GiftDayClaim[]
+  giftPrize GiftPrize?
   giftTrainingPlayer GiftTrainingPlayer?
   pluginPlayers ExtensionPlayer[]
   studioStates ExtensionState[]

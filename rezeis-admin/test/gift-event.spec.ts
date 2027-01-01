@@ -74,6 +74,10 @@ test('gift training closes at 20:00 Moscow without switching to real prizes', as
   t.mock.method(Date, 'now', () => now);
   const { game, play, rows } = fixture();
   await game.configure({ enabled: true });
+  assert.deepEqual(
+    await game.play({ accountId: 'alice', action: 'event', live: true, event: { type: 'tap' } }),
+    { error: 'bootstrap_required' },
+  );
   const read = (action: string) => game.play({ accountId: 'alice', action });
   const before = await read('bootstrap');
   assert.ok('config' in before && before.config?.trainingOnly && before.config.campaignActive);

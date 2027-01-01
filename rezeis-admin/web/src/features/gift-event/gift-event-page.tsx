@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { isAxiosError } from 'axios'
 import {
   CalendarClock,
   Flag,
@@ -38,6 +39,8 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 import {
+  approveGiftClaim,
+  drawGiftEvent,
   GIFT_EVENT_REFRESH_MS,
   getGiftEvent,
   giftEventQueryKey,
@@ -45,6 +48,7 @@ import {
   topTwenty,
   type GiftEventState,
 } from './gift-event-api'
+import { canConfirm, TournamentActions, type EventAction } from './tournament-actions'
 
 /** The panel text right of the gate: which permission opens this page. */
 const REQUIRED_PERMISSION = 'settings:edit'
@@ -84,20 +88,7 @@ function tournamentZoneLabel(): string {
   return activeLocale().startsWith('ru') ? 'МСК' : 'MSK'
 }
 
-/**
- * «Подари подарок» — the operator's side of the embedded game.
- *
- * The page controls one thing, because the server exposes one thing: whether
- * training is on. Everything else on screen is read from the same
- * `GET /api/admin/gift-event` answer and re-read every 15 seconds, so the top
- * stays live while the tab is open.
- *
- * The game runs as a safe training: nothing here promises credited days,
- * points or promo codes, and the tab never talks to the subscriptions panel.
- *
- * Once the server reports `campaignActive: false` the page says the game is
- * over and read-only, even if the stored switch is still on.
- */
+/** The server selects training or tournament; the panel cannot change modes. */
 export default function GiftEventPage() {
   const { t } = useTranslation()
   const loaded = usePermissionStore((state) => state.loaded)
@@ -144,30 +135,42 @@ export default function GiftEventPage() {
 function GiftEventWorkspace() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  // The state the operator asked for and has not confirmed yet: `null` = no
-  // dialog. The switch keeps showing the server's answer until the POST lands.
-  const [request, setRequest] = useState<boolean | null>(null)
+  const canApprove = usePermissionStore((s) => holdsPermission(s, 'subscriptions', 'edit'))
+  const canDraw = usePermissionStore((s) => holdsPermission(s, 'promocodes', 'create'))
+  const [request, setRequest] = useState<EventAction | null>(null)
+  const [denied, setDenied] = useState(false)
 
   const toggle = useMutation({
-    mutationFn: async (enabled: boolean) => {
+    retry: false,
+    mutationFn: async (action: EventAction) => {
       // Stop live reads for the length of the write: a GET answered from
       // before the POST would otherwise overwrite the confirmed state.
       await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
-      return setGiftEventEnabled(enabled)
+      const current = queryClient.getQueryData<GiftEventState>(giftEventQueryKey)
+      if (!current || !canConfirm(action, current, canApprove, canDraw)) {
+        throw new Error(t('giftEventPage.live.changed'))
+      }
+      if (action.kind === 'approve') return approveGiftClaim(action.claim.id)
+      if (action.kind === 'draw') return drawGiftEvent()
+      return setGiftEventEnabled(action.kind === 'enable')
     },
-    onSuccess: async (state) => {
+    onSuccess: async (state, action) => {
       // Another observer may have started a read while the POST was pending.
       await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
       queryClient.setQueryData(giftEventQueryKey, state)
-      toast.success(
-        !state.campaignActive
-          ? t('giftEventPage.finished.title')
-          : state.enabled ? t('giftEventPage.toast.enabled') : t('giftEventPage.toast.disabled'),
-      )
+      if (action.kind === 'approve') toast.success(t('giftEventPage.live.credited'))
+      else if (action.kind === 'draw') {
+        if (state.drawn === true) toast.success(t('giftEventPage.live.drawn'))
+        else toast.error(t('giftEventPage.live.unavailable'))
+      } else if (!state.campaignActive) toast.success(t('giftEventPage.finished.title'))
+      else if (!state.trainingOnly) toast.success(t(state.enabled ? 'giftEventPage.live.running' : 'giftEventPage.live.paused'))
+      else toast.success(t(state.enabled ? 'giftEventPage.toast.enabled' : 'giftEventPage.toast.disabled'))
       setRequest(null)
     },
     onError: (error: unknown) => {
-      toast.error(getErrorMessage(error, t('common.error')))
+      const forbidden = isAxiosError(error) && error.response?.status === 403
+      setDenied(forbidden)
+      toast.error(forbidden ? t('giftEventPage.live.denied') : getErrorMessage(error, t('common.error')))
       setRequest(null)
       // The switch was drawn from a read that may already be out of date.
       void queryClient.invalidateQueries({ queryKey: giftEventQueryKey })
@@ -184,17 +187,16 @@ function GiftEventWorkspace() {
     refetchIntervalInBackground: false,
   })
   const refreshDisabled = toggle.isPending || giftEvent.isFetching
-  const state = giftEvent.data
+  const readDenied = isAxiosError(giftEvent.error) && giftEvent.error.response?.status === 403
+  const state = readDenied ? undefined : giftEvent.data
   const top = topTwenty(state)
   const seconds = Math.round(GIFT_EVENT_REFRESH_MS / 1000)
 
-  const intent: 'enable' | 'disable' | null =
-    request === null || !state?.campaignActive || request === state.enabled
-      ? null
-      : request ? 'enable' : 'disable'
-  const confirmBody = intent === 'enable'
-    ? t('giftEventPage.confirm.enableBody')
-    : t('giftEventPage.confirm.disableBody')
+  const live = state?.trainingOnly === false
+  const intent = request && state && canConfirm(request, state, canApprove, canDraw) ? request : null
+  if (request && !intent) setRequest(null)
+  const confirmKey = `giftEventPage.${live ? 'live' : 'confirm'}.${intent?.kind ?? 'disable'}`
+  const claim = intent?.kind === 'approve' ? intent.claim : undefined
 
   return (
     <div className="space-y-6">
@@ -203,8 +205,9 @@ function GiftEventWorkspace() {
           <Gift className="h-6 w-6" />
           {t('giftEventPage.title')}
         </h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t('giftEventPage.subtitle')}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{t(live ? 'giftEventPage.live.subtitle' : 'giftEventPage.subtitle')}</p>
       </header>
+      {(denied || readDenied) && <p role="alert" className="text-sm text-destructive">{t('giftEventPage.live.denied')}</p>}
 
       {giftEvent.isLoading ? (
         <Skeleton className="h-96 w-full" />
@@ -245,7 +248,7 @@ function GiftEventWorkspace() {
               <div className="space-y-0.5">
                 <p className="text-sm font-medium">{t('giftEventPage.finished.title')}</p>
                 <p className="text-xs">
-                  {t('giftEventPage.finished.description', {
+                  {t(live ? 'giftEventPage.live.finished' : 'giftEventPage.finished.description', {
                     time: formatTournamentTime(state.drawAt),
                     zone: tournamentZoneLabel(),
                   })}
@@ -264,7 +267,7 @@ function GiftEventWorkspace() {
                     <p className="text-xs text-muted-foreground">
                       {state.trainingOnly
                         ? t('giftEventPage.mode.trainingHint')
-                        : t('giftEventPage.mode.otherHint')}
+                        : t('giftEventPage.live.modeHint')}
                     </p>
                   </div>
                 </div>
@@ -272,13 +275,13 @@ function GiftEventWorkspace() {
                   <Badge variant={state.trainingOnly ? 'info' : 'warning'}>
                     {state.trainingOnly
                       ? t('giftEventPage.mode.training')
-                      : t('giftEventPage.mode.other')}
+                      : t('giftEventPage.live.mode')}
                   </Badge>
                   {!state.campaignActive ? (
                     <Badge variant="outline">{t('giftEventPage.status.finished')}</Badge>
                   ) : (
                     <Badge variant={state.enabled ? 'success' : 'secondary'}>
-                      {state.enabled
+                      {live ? t(state.enabled ? 'giftEventPage.live.running' : 'giftEventPage.live.paused') : state.enabled
                         ? t('giftEventPage.status.enabled')
                         : t('giftEventPage.status.disabled')}
                     </Badge>
@@ -293,10 +296,10 @@ function GiftEventWorkspace() {
                     htmlFor="gift-event-enabled"
                     className="text-sm font-medium"
                   >
-                    {t('giftEventPage.controls.switchLabel')}
+                    {t(live ? 'giftEventPage.live.switchLabel' : 'giftEventPage.controls.switchLabel')}
                   </Label>
                   <p id="gift-event-hint" className="text-xs text-muted-foreground">
-                    {t(`giftEventPage.controls.${controlHintKey(state)}`)}
+                    {t(`giftEventPage.${live ? 'live' : 'controls'}.${controlHintKey(state)}`)}
                   </p>
                 </div>
                 <Switch
@@ -307,7 +310,7 @@ function GiftEventWorkspace() {
                   disabled={toggle.isPending || !state.campaignActive}
                   onCheckedChange={(checked) => {
                     if (!state.campaignActive || toggle.isPending) return
-                    setRequest(checked)
+                    setRequest({ kind: checked ? 'enable' : 'disable', trainingOnly: state.trainingOnly })
                   }}
                 />
               </div>
@@ -340,13 +343,18 @@ function GiftEventWorkspace() {
             {t('giftEventPage.dates.zoneNote', { zone: tournamentZoneLabel() })}
           </p>
 
+          {live && (
+            <TournamentActions state={state} busy={toggle.isPending} canApprove={canApprove}
+              canDraw={canDraw} onRequest={setRequest} />
+          )}
+
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
             <Card>
               <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0 p-4 pb-3 sm:p-5 sm:pb-3">
                 <div className="space-y-1">
                   <CardTitle className="flex items-center gap-2 text-base">
                     <Trophy className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    {t('giftEventPage.top.title')}
+                    {t(live ? 'giftEventPage.live.top' : 'giftEventPage.top.title')}
                   </CardTitle>
                   <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <span className="inline-flex items-center gap-1.5">
@@ -404,7 +412,7 @@ function GiftEventWorkspace() {
               <CardContent className="p-0 pt-0">
                 {top.length === 0 ? (
                   <p className="p-8 text-center text-sm text-muted-foreground">
-                    {t('giftEventPage.top.empty')}
+                    {t(live ? 'giftEventPage.live.noResults' : 'giftEventPage.top.empty')}
                   </p>
                 ) : (
                   // Small screens read the board by swiping the rows sideways;
@@ -413,7 +421,7 @@ function GiftEventWorkspace() {
                     className="overflow-x-auto"
                     tabIndex={0}
                     role="region"
-                    aria-label={t('giftEventPage.top.title')}
+                    aria-label={t(live ? 'giftEventPage.live.top' : 'giftEventPage.top.title')}
                   >
                     <Table>
                       <TableHeader>
@@ -459,11 +467,22 @@ function GiftEventWorkspace() {
               </CardHeader>
               <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
                 <ul className="list-disc space-y-2 pl-4 text-sm text-muted-foreground">
-                  <li>{t('giftEventPage.rules.safe')}</li>
-                  <li>{t('giftEventPage.rules.noAccruals')}</li>
-                  <li>{t('giftEventPage.rules.noSubscriptionPanel')}</li>
-                  <li>{t('giftEventPage.rules.noCarryOver')}</li>
-                  <li>{t('giftEventPage.rules.serverJudged')}</li>
+                  {live ? (
+                    <>
+                      <li>{t('giftEventPage.live.eligibility')}</li>
+                      <li>{t('giftEventPage.live.attempts')}</li>
+                      <li>{t('giftEventPage.live.score')}</li>
+                      <li>{t('giftEventPage.live.reward')}</li>
+                    </>
+                  ) : (
+                    <>
+                      <li>{t('giftEventPage.rules.safe')}</li>
+                      <li>{t('giftEventPage.rules.noAccruals')}</li>
+                      <li>{t('giftEventPage.rules.noSubscriptionPanel')}</li>
+                      <li>{t('giftEventPage.rules.noCarryOver')}</li>
+                      <li>{t('giftEventPage.rules.serverJudged')}</li>
+                    </>
+                  )}
                 </ul>
               </CardContent>
             </Card>
@@ -480,26 +499,25 @@ function GiftEventWorkspace() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {intent === 'enable'
-                ? t('giftEventPage.confirm.enableTitle')
-                : t('giftEventPage.confirm.disableTitle')}
+              {t(`${confirmKey}Title`)}
             </AlertDialogTitle>
-            <AlertDialogDescription>{confirmBody}</AlertDialogDescription>
+            <AlertDialogDescription className="[overflow-wrap:anywhere]">
+              {t(`${confirmKey}Body`, { ...claim })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={toggle.isPending}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={toggle.isPending || intent === null}
               onClick={() => {
-                if (intent === null) return
-                toggle.mutate(intent === 'enable')
+                if (!intent || toggle.isPending) return
+                setDenied(false)
+                toggle.mutate(intent)
               }}
             >
               {toggle.isPending
                 ? t('giftEventPage.confirm.working')
-                : intent === 'enable'
-                  ? t('giftEventPage.confirm.enableAction')
-                  : t('giftEventPage.confirm.disableAction')}
+                : t(`${confirmKey}Action`)}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

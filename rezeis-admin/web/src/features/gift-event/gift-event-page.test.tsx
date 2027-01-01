@@ -40,6 +40,22 @@ function giftState(overrides: Partial<GiftEventState> = {}): GiftEventState {
   }
 }
 
+function tournament(overrides: Partial<GiftEventState> = {}): GiftEventState {
+  return giftState({
+    trainingOnly: false,
+    enabled: true,
+    startDate: '2026-12-31T21:00:00Z',
+    drawn: false,
+    pendingCount: 1,
+    approvedCount: 6,
+    claims: [{
+      id: 21, userId: 'player-1', date: '2027-01-01', days: 3,
+      subscriptionId: 'sub-42', status: 'pending',
+    }],
+    ...overrides,
+  })
+}
+
 function grant(permissions: readonly string[]): void {
   usePermissionStore.setState({
     loaded: true,
@@ -79,6 +95,111 @@ describe('GiftEventPage', () => {
     vi.restoreAllMocks()
     vi.clearAllMocks()
     grant(['settings:edit'])
+  })
+
+  it('pauses and resumes the tournament without exposing training or starting a draw', async () => {
+    grant(['settings:edit', 'promocodes:create'])
+    serve(tournament())
+    const post = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({ data: tournament({ enabled: false }) })
+      .mockResolvedValueOnce({ data: tournament() })
+    const user = userEvent.setup()
+    renderWithProviders(<GiftEventPage />)
+    const toggle = await screen.findByRole('switch', { name: 'Accept attempts' })
+    expect(screen.getByText('Jan 1, 2027, 00:00')).toBeInTheDocument()
+    expect(screen.queryByText(/training/i)).not.toBeInTheDocument()
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Pause' }))
+    expect(await screen.findByText('Tournament paused')).toBeInTheDocument()
+    expect(post).toHaveBeenCalledWith('/admin/gift-event', { enabled: false })
+    expect(screen.queryByRole('button', { name: 'Run draw' })).not.toBeInTheDocument()
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(await screen.findByText('Attempts open')).toBeInTheDocument()
+    expect(post).toHaveBeenLastCalledWith('/admin/gift-event', { enabled: true })
+  })
+
+  it('requires the extra rights independently, even when the tournament is closed', async () => {
+    serve(tournament({ campaignActive: false }))
+    renderWithProviders(<GiftEventPage />)
+    expect(await screen.findByRole('switch')).toBeDisabled()
+    expect(screen.getByText(/subscriptions:edit/)).toBeInTheDocument()
+    expect(screen.getByText(/promocodes:create/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Review|Run draw/ })).not.toBeInTheDocument()
+  })
+
+  it('credits only the reviewed claim after explicit confirmation, even after closing', async () => {
+    grant(['settings:edit', 'subscriptions:edit'])
+    serve(tournament({ campaignActive: false }))
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: tournament({
+      campaignActive: false, claims: [], pendingCount: 0, approvedCount: 7,
+    }) })
+    const user = userEvent.setup()
+    renderWithProviders(<GiftEventPage />)
+    const review = await screen.findByRole('button', { name: /Review #21/ })
+    expect(screen.queryByRole('button', { name: 'Run draw' })).not.toBeInTheDocument()
+    await user.click(review)
+    const dialog = screen.getByRole('alertdialog')
+    for (const detail of ['player-1', 'sub-42', '2027-01-01', '3 days', '#21']) {
+      expect(dialog).toHaveTextContent(detail)
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(post).not.toHaveBeenCalled()
+    await user.click(review)
+    await user.click(screen.getByRole('button', { name: 'Add 3 days' }))
+    expect(await screen.findByText('Approved: 7')).toBeInTheDocument()
+    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 21 }]])
+    expect(screen.getByText('No claims awaiting approval.')).toBeInTheDocument()
+  })
+
+  it('invalidates an open approval when polling replaces the subscription', async () => {
+    grant(['settings:edit', 'subscriptions:edit'])
+    const first = tournament()
+    const changed = tournament({ claims: first.claims?.map((row) => ({ ...row, subscriptionId: 'sub-2' })) ?? [] })
+    vi.spyOn(api, 'get').mockResolvedValueOnce({ data: first }).mockResolvedValue({ data: changed })
+    const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('unexpected approval'))
+    vi.useFakeTimers()
+    try {
+      renderWithProviders(<GiftEventPage />)
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: /Review/ }))
+      await settle()
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('sub-42')
+      await act(async () => { await vi.advanceTimersByTimeAsync(GIFT_EVENT_REFRESH_MS) })
+      await settle()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.getByText(/sub-2/)).toBeInTheDocument()
+      expect(post).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('runs a closed tournament draw only once after confirmation', async () => {
+    grant(['settings:edit', 'promocodes:create'])
+    serve(tournament({ campaignActive: false }))
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: tournament({ campaignActive: false, drawn: true }) })
+    const user = userEvent.setup()
+    renderWithProviders(<GiftEventPage />)
+    await user.click(await screen.findByRole('button', { name: 'Run draw' }))
+    expect(post).not.toHaveBeenCalled()
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Run draw' }))
+    expect(await screen.findByText('Draw completed')).toBeInTheDocument()
+    expect(post.mock.calls).toEqual([['/admin/gift-event/draw', {}]])
+    expect(screen.queryByRole('button', { name: 'Run draw' })).not.toBeInTheDocument()
+  })
+
+  it('shows a permission refusal instead of success on 403', async () => {
+    grant(['settings:edit', 'subscriptions:edit'])
+    serve(tournament())
+    vi.spyOn(api, 'post').mockRejectedValue({ isAxiosError: true, response: { status: 403 } })
+    const user = userEvent.setup()
+    renderWithProviders(<GiftEventPage />)
+    await user.click(await screen.findByRole('button', { name: /Review/ }))
+    await user.click(screen.getByRole('button', { name: 'Add 3 days' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('You do not have permission')
+    expect(toastMock.success).not.toHaveBeenCalled()
+    expect(screen.getByText('Pending: 1')).toBeInTheDocument()
   })
 
   it('shows the safe training mode, dates, stats and the top the server sent', async () => {

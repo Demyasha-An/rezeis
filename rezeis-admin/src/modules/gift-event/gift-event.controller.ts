@@ -2,7 +2,14 @@ import { Body, Controller, Get, Header, HttpCode, Post, UseGuards } from '@nestj
 import { SkipThrottle } from '@nestjs/throttler';
 import { AdminJwtAuthGuard } from '../auth/guards/admin-jwt-auth.guard';
 import { InternalAdminAuthGuard } from '../auth/guards/internal-admin-auth.guard';
-import { RequirePermission } from '../rbac/decorators/require-permission.decorator';
+import {
+  RequireAllPermissions,
+  RequirePermission,
+} from '../rbac/decorators/require-permission.decorator';
+import { CurrentAdmin } from '../auth/decorators/current-admin.decorator';
+import type { CurrentAdminInterface } from '../auth/interfaces/current-admin.interface';
+import { GiftApprovalService } from './gift-approval.service';
+import { GiftDrawService } from './gift-draw.service';
 import { RbacGuard } from '../rbac/guards/rbac.guard';
 import { GiftEventService } from './gift-event.service';
 
@@ -10,7 +17,27 @@ import { GiftEventService } from './gift-event.service';
 @UseGuards(AdminJwtAuthGuard, RbacGuard)
 @RequirePermission('settings', 'edit')
 export class GiftAdminController {
-  constructor(private readonly game: GiftEventService) {}
+  constructor(
+    private readonly game: GiftEventService,
+    private readonly approval: GiftApprovalService,
+    private readonly prizes: GiftDrawService,
+  ) {}
+
+  @Post('approve')
+  @HttpCode(200)
+  @RequireAllPermissions(['settings', 'edit'], ['subscriptions', 'edit'])
+  async approve(@Body() body: unknown, @CurrentAdmin() admin: CurrentAdminInterface) {
+    await this.approval.approve(body, admin.id);
+    return this.game.summary();
+  }
+
+  @Post('draw')
+  @HttpCode(200)
+  @RequireAllPermissions(['settings', 'edit'], ['promocodes', 'create'])
+  async draw(@CurrentAdmin() admin: CurrentAdminInterface) {
+    await this.prizes.draw(admin.id);
+    return this.game.summary();
+  }
 
   @Get()
   @Header('Cache-Control', 'private, no-store')

@@ -1,8 +1,7 @@
 import { api } from '@/lib/api'
 
 /**
- * One line of the training leaderboard of the embedded «Подари подарок» game.
- * `catches` includes both completed rounds and streak bonuses.
+ * One line of the «Подари подарок» leaderboard. `catches` is the server score.
  */
 export interface GiftEventTopEntry {
   readonly place: number
@@ -10,21 +9,25 @@ export interface GiftEventTopEntry {
   readonly catches: number
 }
 
-/**
- * What `GET /api/admin/gift-event` and `POST /api/admin/gift-event` answer.
- *
- * The contract is fixed: both calls return the whole state, so the page never
- * has to merge a toggle response with a stale read. `trainingOnly` is `true`
- * while the game runs in the safe training mode — the only mode the panel
- * controls today. `campaignActive` goes `false` after the game deadline
- * regardless of `enabled`: from then on the page shows the game as finished
- * and the only switch it still offers is turning an enabled training off.
- */
+export interface GiftClaim {
+  readonly id: number
+  readonly userId: string
+  readonly date: string
+  readonly days: number
+  readonly subscriptionId: string
+  readonly status: string
+}
+
+/** GET and all writes return a full snapshot. Training omits the ledger. */
 export interface GiftEventState {
   readonly enabled: boolean
   /** `false` once the game deadline has passed, whatever `enabled` says. */
   readonly campaignActive: boolean
   readonly trainingOnly: boolean
+  readonly drawn?: boolean
+  readonly pendingCount?: number
+  readonly approvedCount?: number
+  readonly claims?: readonly GiftClaim[]
   readonly startDate: string
   readonly drawAt: string
   readonly players: number
@@ -45,12 +48,15 @@ export const GIFT_EVENT_TOP_LIMIT = 20
 export const getGiftEvent = () =>
   api.get<GiftEventState>('/admin/gift-event').then((response) => response.data)
 
-/**
- * `POST /api/admin/gift-event` — switches training on or off.
- * Sends nothing but `{ enabled }`: the panel has no other lever today.
- */
+/** Toggles attempts in the server-selected mode, never the mode itself. */
 export const setGiftEventEnabled = (enabled: boolean) =>
   api.post<GiftEventState>('/admin/gift-event', { enabled }).then((response) => response.data)
+
+export const approveGiftClaim = (id: number) =>
+  api.post<GiftEventState>('/admin/gift-event/approve', { id }).then((response) => response.data)
+
+export const drawGiftEvent = () =>
+  api.post<GiftEventState>('/admin/gift-event/draw', {}).then((response) => response.data)
 
 /** The part of the server's board the page shows: at most twenty places, in order. */
 export function topTwenty(state: GiftEventState | undefined): readonly GiftEventTopEntry[] {

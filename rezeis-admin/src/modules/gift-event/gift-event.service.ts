@@ -1,18 +1,31 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { applyEvent, visit } from './core/engine';
 import { createInitialState, migrateState } from './core/state';
-import type { Content, GameState } from './core/types';
-import rules from './content.json';
+import { GiftAccessService } from './gift-access.service';
+import {
+  closesAt,
+  content,
+  creditReferral,
+  drawAt,
+  firstLive,
+  lockInviter,
+  lockPlayer,
+  moscowDate,
+  participant,
+  pendingInviter,
+  registerLive,
+  scoreData,
+  stored,
+  type Inviter,
+} from './gift-game';
+import { dayTotals, pendingClaims } from './gift-ledger';
 
-const content = rules as Content;
 const key = 'gift-2027';
 const startDate = '2027-01-02';
-const drawAt = '2027-01-12T20:00:00+03:00';
-const closesAt = Date.parse(drawAt);
 const seed = z.int().min(1).max(0xffffffff);
 const coordinate = z.number().min(0).max(1);
 const accountId = z
@@ -23,11 +36,20 @@ const accountId = z
 const command = z.union([
   z.strictObject({
     accountId,
-    action: z.enum(['status', 'bootstrap', 'leaderboard', 'prizes', 'subscription']),
+    action: z.enum(['status', 'leaderboard', 'prizes', 'subscription']),
+  }),
+  z.strictObject({
+    accountId,
+    action: z.literal('bootstrap'),
+    ref: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,64}$/)
+      .optional(),
   }),
   z.strictObject({
     accountId,
     action: z.literal('event'),
+    live: z.literal(true).optional(),
     event: z.discriminatedUnion('type', [
       z.strictObject({ type: z.literal('tap') }),
       z.strictObject({ type: z.literal('roundStart') }),
@@ -42,14 +64,24 @@ const command = z.union([
     ]),
   }),
 ]);
-const participant = { isBlocked: false, anonymizedAt: null };
 const alias = (id: number) => `Игрок №${id}`;
-const stored = (state: GameState) => state as unknown as Prisma.InputJsonValue;
 type Tx = Prisma.TransactionClient;
+type Gate = { enabled: boolean; liveAt: Date | null; drawnAt: Date | null };
+type Eligible = Extract<Awaited<ReturnType<GiftAccessService['check']>>, { ok: true }>;
+const available = (gate: Gate) =>
+  !gate.liveAt ||
+  (gate.liveAt.getTime() >= firstLive &&
+    gate.liveAt.getTime() < closesAt &&
+    gate.liveAt.getTime() <= Date.now());
+// A pause stops play, not collection of final results by registered live players.
+const readable = (gate: Gate) => gate.enabled || (!!gate.liveAt && Date.now() >= closesAt);
 
 @Injectable()
 export class GiftEventService {
-  constructor(private readonly db: PrismaService) {}
+  constructor(
+    private readonly db: PrismaService,
+    @Optional() private readonly access?: GiftAccessService,
+  ) {}
 
   async configure(input: unknown) {
     const change = z.strictObject({ enabled: z.boolean() }).safeParse(input);
@@ -63,8 +95,13 @@ export class GiftEventService {
     return this.summary();
   }
 
-  private enabled(db: Tx) {
-    return db.giftEvent.findUnique({ where: { key } }).then((row) => row?.enabled ?? false);
+  private async check(userId: string, fresh = false) {
+    const unavailable = { ok: false, reason: 'unavailable' } as const;
+    try {
+      return (await this.access?.check(userId, fresh)) ?? unavailable;
+    } catch {
+      return unavailable;
+    }
   }
 
   private participant(db: Tx, id: string) {
@@ -72,20 +109,26 @@ export class GiftEventService {
   }
 
   async summary() {
-    const [enabled, stats, board] = await Promise.all([
-      this.enabled(this.db),
-      this.db.giftTrainingPlayer.aggregate({
-        where: { user: participant },
-        _count: true,
-        _sum: { attempts: true },
-      }),
-      this.board(this.db),
+    const gate = await this.db.giftEvent.findUnique({ where: { key } });
+    const live = !!gate?.liveAt;
+    const aggregate = {
+      where: { user: participant },
+      _count: true,
+      _sum: { attempts: true },
+    } as const;
+    const [stats, board, ledger] = await Promise.all([
+      live
+        ? this.db.giftLivePlayer.aggregate(aggregate)
+        : this.db.giftTrainingPlayer.aggregate(aggregate),
+      this.board(this.db, live),
+      live ? pendingClaims(this.db) : null,
     ]);
     return {
-      enabled,
-      trainingOnly: true,
-      campaignActive: Date.now() < closesAt,
-      startDate: `${startDate}T00:00:00+03:00`,
+      enabled: gate?.enabled ?? false,
+      trainingOnly: !live,
+      campaignActive: Date.now() < closesAt && (!gate || (available(gate) && !gate.drawnAt)),
+      startDate: gate?.liveAt?.toISOString() ?? `${startDate}T00:00:00+03:00`,
+      ...(ledger ? { ...ledger, drawn: !!gate?.drawnAt } : {}),
       drawAt,
       players: stats._count,
       attempts: stats._sum.attempts ?? 0,
@@ -93,33 +136,38 @@ export class GiftEventService {
     };
   }
 
-  private async board(db: Tx, userId?: string) {
+  private async board(db: Tx, live: boolean, userId?: string) {
     const where = { user: participant, score: { not: null } };
-    const rows = await db.giftTrainingPlayer.findMany({
+    const query = {
       where,
       take: 20,
       orderBy: [{ score: 'desc' }, { scoredAt: 'asc' }, { id: 'asc' }],
       select: { id: true, userId: true, score: true },
-    });
+    } satisfies Prisma.GiftTrainingPlayerFindManyArgs;
+    const rows = live
+      ? await db.giftLivePlayer.findMany(query)
+      : await db.giftTrainingPlayer.findMany(query);
+    const count = (where: Prisma.GiftTrainingPlayerWhereInput & Prisma.GiftLivePlayerWhereInput) =>
+      live ? db.giftLivePlayer.count({ where }) : db.giftTrainingPlayer.count({ where });
     const top = rows.map((r, i) => ({ place: i + 1, name: alias(r.id), catches: r.score! }));
     let me = top[rows.findIndex((r) => r.userId === userId)] ?? null;
     if (userId && !me) {
-      const mine = await db.giftTrainingPlayer.findUnique({ where: { userId } });
+      const mine = live
+        ? await db.giftLivePlayer.findUnique({ where: { userId } })
+        : await db.giftTrainingPlayer.findUnique({ where: { userId } });
       if (mine?.scoredAt && mine.score !== null) {
-        const ahead = await db.giftTrainingPlayer.count({
-          where: {
-            ...where,
-            OR: [
-              { score: { gt: mine.score } },
-              { score: mine.score, scoredAt: { lt: mine.scoredAt } },
-              { score: mine.score, scoredAt: mine.scoredAt, id: { lt: mine.id } },
-            ],
-          },
+        const ahead = await count({
+          ...where,
+          OR: [
+            { score: { gt: mine.score } },
+            { score: mine.score, scoredAt: { lt: mine.scoredAt } },
+            { score: mine.score, scoredAt: mine.scoredAt, id: { lt: mine.id } },
+          ],
         });
         me = { place: ahead + 1, name: alias(mine.id), catches: mine.score };
       }
     }
-    return { top, me, total: await db.giftTrainingPlayer.count({ where }) };
+    return { top, me, total: await count(where) };
   }
 
   async play(input: unknown) {
@@ -127,60 +175,121 @@ export class GiftEventService {
     if (!parsed.success) throw new BadRequestException('invalid_game_request');
     const cmd = parsed.data;
     const userId = cmd.accountId;
+    const snapshot = await this.db.giftEvent.findUnique({ where: { key } });
+    const live = !!snapshot?.liveAt;
+    const enabled = snapshot && readable(snapshot) && available(snapshot);
     if (cmd.action === 'status') {
-      if (!(await this.enabled(this.db)) || !(await this.participant(this.db, userId)))
-        return { enabled: false };
-      if (Date.now() < closesAt) return { enabled: true };
-      const player = await this.db.giftTrainingPlayer.findUnique({
-        where: { userId },
-        select: { id: true },
-      });
+      if (!enabled || !(await this.participant(this.db, userId))) return { enabled: false };
+      if (Date.now() < closesAt && !snapshot.drawnAt) return { enabled: true };
+      const query = { where: { userId }, select: { id: true } };
+      const player = live
+        ? await this.db.giftLivePlayer.findUnique(query)
+        : await this.db.giftTrainingPlayer.findUnique(query);
       return { enabled: !!player };
     }
+    if (!enabled) return { error: 'event_disabled' };
+    if (cmd.action === 'event' && !!cmd.live !== live) return { error: 'bootstrap_required' };
+    let eligible: Eligible | undefined;
+    let checked: (Inviter & { expiresAt: string }) | undefined;
+    if (live && Date.now() < closesAt && !snapshot.drawnAt) {
+      const candidate =
+        cmd.action === 'bootstrap' || (cmd.action === 'event' && cmd.event.type === 'tap')
+          ? await pendingInviter(this.db, userId)
+          : null;
+      const access = await this.check(userId, candidate?.fresh);
+      if (!access.ok) return { error: 'not_eligible', reason: access.reason };
+      eligible = access;
+      if (candidate) {
+        const sender = await this.check(candidate.userId, candidate.fresh);
+        if (sender.ok) checked = { ...candidate, expiresAt: sender.expiresAt };
+      }
+    }
     return this.db.$transaction(async (tx) => {
-      // Disabling the event waits for accepted moves, but players never lock one another.
-      const [gate] = await tx.$queryRaw<{ enabled: boolean }[]>`
-        SELECT enabled FROM gift_events WHERE key = ${key} FOR SHARE`;
-      if (!gate?.enabled) return { error: 'event_disabled' };
+      // External checks finish before taking any locks. Activation and pause wait for accepted moves.
+      const [gate] = await tx.$queryRaw<Gate[]>`
+        SELECT enabled, live_at AS "liveAt", drawn_at AS "drawnAt" FROM gift_events WHERE key = ${key} FOR SHARE`;
+      if (!gate || !readable(gate)) return { error: 'event_disabled' };
+      if (gate.liveAt?.getTime() !== snapshot.liveAt?.getTime() || !available(gate))
+        return { error: 'bootstrap_required' };
       const user = await this.participant(tx, userId);
       if (!user) throw new NotFoundException();
-      if (cmd.action === 'leaderboard') return this.board(tx, userId);
-      if (cmd.action === 'prizes')
-        return { list: content.prizes, drawAt, drawn: false, mine: null };
-      if (cmd.action === 'subscription') return { status: 'disabled' };
-      if (cmd.action === 'bootstrap' && Date.now() < closesAt) {
-        await tx.giftTrainingPlayer.createMany({
-          data: [{ userId, state: stored(createInitialState(content)) }],
-          skipDuplicates: true,
+      const closed = Date.now() >= closesAt || !!gate.drawnAt;
+      if (live && closed) {
+        if (cmd.action === 'event') return { error: 'draw_closed' };
+        const registered = await tx.giftLivePlayer.findUnique({
+          where: { userId },
+          select: { id: true },
         });
+        if (!registered) return { error: 'draw_closed' };
       }
-      const [player] = await tx.$queryRaw<{ id: number; state: unknown }[]>`
-        SELECT id, state FROM gift_training_players WHERE user_id = ${userId} FOR UPDATE`;
+      if (live && !closed && !eligible) return { error: 'bootstrap_required' };
+      if (!closed && eligible && !(Date.parse(eligible.expiresAt) > Date.now()))
+        return { error: 'not_eligible', reason: 'subscription' };
+      const subscription = eligible
+        ? { status: 'active', expiresAt: eligible.expiresAt, trial: false }
+        : { status: 'disabled' };
+      if (cmd.action === 'leaderboard') return this.board(tx, live, userId);
+      if (cmd.action === 'prizes') {
+        const drawn = live && !!gate.drawnAt;
+        const mine = drawn
+          ? await tx.giftPrize.findUnique({
+              where: { userId },
+              select: { place: true, prizeId: true, code: true },
+            })
+          : null;
+        return { list: content.prizes, drawAt, drawn, mine };
+      }
+      if (cmd.action === 'subscription') return subscription;
+      if (cmd.action === 'bootstrap' && !closed) {
+        if (live) await registerLive(tx, userId, cmd.ref);
+        else
+          await tx.giftTrainingPlayer.createMany({
+            data: [{ userId, state: stored(createInitialState(content)) }],
+            skipDuplicates: true,
+          });
+      }
+      const player = await lockPlayer(tx, userId, live);
+      const locked = player && checked ? await lockInviter(tx, player, checked) : null;
       const now = Date.now();
-      const active = now < closesAt;
+      const active = !closed && now < closesAt;
+      const inviter = checked && Date.parse(checked.expiresAt) > now ? locked : null;
+      if (active && eligible && !(Date.parse(eligible.expiresAt) > now))
+        return { error: 'not_eligible', reason: 'subscription' };
       if (!active && (!player || cmd.action === 'event')) return { error: 'draw_closed' };
       if (!player) return { error: 'bootstrap_required' };
-      const date = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+      const date = moscowDate(now);
       const previous = migrateState(content, player.state);
       if (cmd.action !== 'event') {
-        const state = active ? visit(previous, date) : previous;
-        if (state !== previous)
+        const visited = active ? visit(previous, date) : previous;
+        const referral = active ? await creditReferral(tx, inviter, visited, now) : null;
+        const state = referral?.state ?? visited;
+        if (live && state !== previous)
+          await tx.giftLivePlayer.update({
+            where: { userId },
+            data: {
+              state: stored(state),
+              ...(referral ? { referredAt: new Date(now), ...scoreData(state) } : {}),
+            },
+          });
+        else if (state !== previous)
           await tx.giftTrainingPlayer.update({ where: { userId }, data: { state: stored(state) } });
+        const start = gate.liveAt ? moscowDate(gate.liveAt.getTime()) : startDate;
         return {
           player: { id: String(player.id), name: alias(player.id) },
           state,
           content,
+          ...(live ? { subscription, ...(await dayTotals(tx, userId)) } : {}),
           config: {
             today: date,
-            day: 0,
-            startDate,
+            day: live ? 1 + (Date.parse(date) - Date.parse(start)) / 86_400_000 : 0,
+            startDate: start,
             drawAt,
-            trainingOnly: true,
+            trainingOnly: !live,
             campaignActive: active,
-            openAccess: true,
-            cabinetUrl: '',
-            channelUrl: '',
-            inviteUrl: '',
+            openAccess: !live,
+            cabinetUrl: live ? 'https://reiwa.d3mshop.site/' : '',
+            channelUrl: live ? 'https://t.me/d3mvpn' : '',
+            inviteUrl: live ? `https://reiwa.d3mshop.site/gift-event?ref=${player.refCode}` : '',
           },
         };
       }
@@ -198,19 +307,34 @@ export class GiftEventService {
           : { ...cmd.event, now, date };
       const applied = applyEvent(content, previous, event);
       if (!applied.ok) return { error: applied.error };
-      const { state, result } = applied;
-      const total = state.game.total;
-      await tx.giftTrainingPlayer.update({
+      const { result } = applied;
+      const referral = await creditReferral(tx, inviter, applied.state, now);
+      const state = referral?.state ?? applied.state;
+      const data = {
+        state: stored(state),
+        ...(event.type === 'roundStart' ? { attempts: { increment: 1 } } : {}),
+        ...(result.game?.finished || referral ? scoreData(state) : {}),
+      };
+      if (!live) {
+        await tx.giftTrainingPlayer.update({ where: { userId }, data });
+        return { state, result: { ...result, daysGained: 0 } };
+      }
+      await tx.giftLivePlayer.update({
         where: { userId },
-        data: {
-          state: stored(state),
-          ...(event.type === 'roundStart' ? { attempts: { increment: 1 } } : {}),
-          ...(result.game?.finished && total
-            ? { score: total.catches, scoredAt: new Date(total.at) }
-            : {}),
-        },
+        data: { ...data, ...(referral ? { referredAt: new Date(now) } : {}) },
       });
-      return { state, result: { ...result, daysGained: 0 } };
+      if (result.tapperDone && eligible) {
+        await tx.giftDayClaim.create({
+          data: { userId, date, days: result.daysGained, subscriptionId: eligible.subscriptionId },
+        });
+      }
+      return {
+        state,
+        result: {
+          ...result,
+          ratingGained: result.ratingGained + (referral?.result.ratingGained ?? 0),
+        },
+      };
     });
   }
 }
