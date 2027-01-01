@@ -45,13 +45,16 @@ test('gift mutations require both event administration and the relevant economic
 test('membership must match the linked Telegram identity and fresh approval bypasses cache', async (t) => {
   let status = 'member';
   let id = 42;
+  let hasTrial = false;
   const db = {
     user: { findFirst: () => ({ telegramId: 42n }) },
     subscription: {
       findFirst: ({ where }: { where: { isTrial: boolean; status: string } }) => {
-        assert.equal(where.isTrial, false);
+        assert.equal(where.isTrial, undefined);
         assert.equal(where.status, 'ACTIVE');
-        return { id: 'sub', expiresAt: new Date(Date.now() + 86400000) };
+        return hasTrial
+          ? { id: 'sub', isTrial: true, expiresAt: new Date(Date.now() + 86400000) }
+          : null;
       },
     },
   };
@@ -62,12 +65,43 @@ test('membership must match the linked Telegram identity and fresh approval bypa
   t.mock.method(globalThis, 'fetch', async () =>
     Response.json({ ok: true, result: { status, user: { id } } }),
   );
-  assert.equal((await service.check('alice')).ok, true);
+  const member = await service.check('alice');
+  assert.ok(member.ok && member.subscriptionId === null);
+  status = 'left';
+  assert.deepEqual(await service.check('alice', true), { ok: false, reason: 'channel' });
+  status = 'member';
+  hasTrial = true;
+  const trial = await service.check('alice', true);
+  assert.ok(trial.ok && trial.trial);
   status = 'left';
   assert.deepEqual(await service.check('alice', true), { ok: false, reason: 'channel' });
   id = 43;
   status = 'member';
   assert.deepEqual(await service.check('alice', true), { ok: false, reason: 'unavailable' });
+});
+
+test('unbound claims require a current paid target matching the administrator confirmation', async () => {
+  const db = {
+    giftDayClaim: {
+      findUnique: () => ({ userId: 'alice', days: 3, status: 'pending', subscriptionId: '' }),
+    },
+    $transaction: () => assert.fail('must not extend a trial or change the confirmed target'),
+  };
+  for (const [subscriptionId, trial] of [
+    [null, false],
+    ['trial', true],
+    ['other', false],
+  ] as const) {
+    const service = new GiftApprovalService(
+      db as unknown as PrismaService,
+      { check: async () => ({ ok: true, subscriptionId, trial }) } as unknown as GiftAccessService,
+      new SubscriptionTermService(),
+    );
+    await assert.rejects(
+      service.approve({ id: 1, subscriptionId: 'trial' }, 'admin'),
+      ConflictException,
+    );
+  }
 });
 
 test('approval is bound to the saved claim and cannot accept caller-supplied amounts', async () => {

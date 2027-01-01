@@ -3,8 +3,8 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { TelegramDirectClient } from '../notifications/services/telegram-direct.client';
 
 type Access =
-  | { ok: true; subscriptionId: string; expiresAt: string }
-  | { ok: false; reason: 'channel' | 'subscription' | 'unavailable' };
+  | { ok: true; subscriptionId: string | null; expiresAt: string | null; trial: boolean }
+  | { ok: false; reason: 'channel' | 'unavailable' };
 
 @Injectable()
 export class GiftAccessService {
@@ -22,7 +22,7 @@ export class GiftAccessService {
     const access = await this.lookup(userId);
     if (this.cache.size >= 10000) this.cache.clear();
     const until = access.ok
-      ? Math.min(Date.now() + 30000, Date.parse(access.expiresAt))
+      ? Math.min(Date.now() + 30000, access.expiresAt ? Date.parse(access.expiresAt) : Infinity)
       : Date.now() + 2000;
     this.cache.set(userId, { access, until });
     return access;
@@ -41,14 +41,12 @@ export class GiftAccessService {
       where: {
         userId,
         status: 'ACTIVE',
-        isTrial: false,
         expiresAt: { gt: now },
         OR: [{ startedAt: null }, { startedAt: { lte: now } }],
       },
-      orderBy: [{ expiresAt: 'desc' }, { id: 'asc' }],
-      select: { id: true, expiresAt: true },
+      orderBy: [{ isTrial: 'asc' }, { expiresAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, expiresAt: true, isTrial: true },
     });
-    if (!sub?.expiresAt) return { ok: false, reason: 'subscription' };
     try {
       const token = await this.telegram.resolveToken();
       if (!token) return unavailable;
@@ -70,7 +68,12 @@ export class GiftAccessService {
         return { ok: false, reason: 'channel' };
       if (!['creator', 'administrator', 'member', 'restricted'].includes(m.status))
         return unavailable;
-      return { ok: true, subscriptionId: sub.id, expiresAt: sub.expiresAt.toISOString() };
+      return {
+        ok: true,
+        subscriptionId: sub?.id ?? null,
+        expiresAt: sub?.expiresAt?.toISOString() ?? null,
+        trial: sub?.isTrial ?? false,
+      };
     } catch {
       // Never log a Bot API exception: its URL contains a credential.
       return unavailable;

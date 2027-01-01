@@ -213,18 +213,23 @@ export class GiftEventService {
     if (!enabled) return { error: 'event_disabled' };
     if (cmd.action === 'event' && !!cmd.live !== live) return { error: 'bootstrap_required' };
     let eligible: Eligible | undefined;
-    let checked: (Inviter & { expiresAt: string }) | undefined;
+    let checked: Inviter | undefined;
     if (live && Date.now() < closesAt && !snapshot.drawnAt) {
       const candidate =
         cmd.action === 'bootstrap' || (cmd.action === 'event' && cmd.event.type === 'tap')
           ? await pendingInviter(this.db, userId)
           : null;
-      const access = await this.check(userId, candidate?.fresh);
+      const access = await this.check(
+        userId,
+        cmd.action === 'bootstrap' ||
+          (cmd.action === 'event' && cmd.event.type === 'roundStart') ||
+          !!candidate?.fresh,
+      );
       if (!access.ok) return { error: 'not_eligible', reason: access.reason };
       eligible = access;
       if (candidate) {
         const sender = await this.check(candidate.userId, candidate.fresh);
-        if (sender.ok) checked = { ...candidate, expiresAt: sender.expiresAt };
+        if (sender.ok) checked = candidate;
       }
     }
     return this.db.$transaction(async (tx) => {
@@ -246,11 +251,10 @@ export class GiftEventService {
         if (!registered) return { error: 'draw_closed' };
       }
       if (live && !closed && !eligible) return { error: 'bootstrap_required' };
-      if (!closed && eligible && !(Date.parse(eligible.expiresAt) > Date.now()))
-        return { error: 'not_eligible', reason: 'subscription' };
-      const subscription = eligible
-        ? { status: 'active', expiresAt: eligible.expiresAt, trial: false }
-        : { status: 'disabled' };
+      const subscription =
+        eligible?.expiresAt && Date.parse(eligible.expiresAt) > Date.now()
+          ? { status: 'active', expiresAt: eligible.expiresAt, trial: eligible.trial }
+          : { status: eligible ? 'missing' : 'disabled' };
       if (cmd.action === 'leaderboard') return this.board(tx, live, userId);
       if (cmd.action === 'prizes') {
         const drawn = live && !!gate.drawnAt;
@@ -272,12 +276,9 @@ export class GiftEventService {
           });
       }
       const player = await lockPlayer(tx, userId, live);
-      const locked = player && checked ? await lockInviter(tx, player, checked) : null;
+      const inviter = player && checked ? await lockInviter(tx, player, checked) : null;
       const now = Date.now();
       const active = !closed && now < closesAt;
-      const inviter = checked && Date.parse(checked.expiresAt) > now ? locked : null;
-      if (active && eligible && !(Date.parse(eligible.expiresAt) > now))
-        return { error: 'not_eligible', reason: 'subscription' };
       if (!active && (!player || cmd.action === 'event')) return { error: 'draw_closed' };
       if (!player) return { error: 'bootstrap_required' };
       const date = moscowDate(now);
@@ -348,7 +349,16 @@ export class GiftEventService {
       });
       if (result.tapperDone && eligible) {
         await tx.giftDayClaim.create({
-          data: { userId, date, days: result.daysGained, subscriptionId: eligible.subscriptionId },
+          // An unbound claim waits for a paid plan and explicit admin confirmation.
+          data: {
+            userId,
+            date,
+            days: result.daysGained,
+            subscriptionId:
+              !eligible.trial && eligible.expiresAt && Date.parse(eligible.expiresAt) > now
+                ? (eligible.subscriptionId ?? '')
+                : '',
+          },
         });
       }
       return {

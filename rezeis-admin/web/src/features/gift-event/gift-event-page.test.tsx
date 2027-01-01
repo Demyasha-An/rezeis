@@ -148,8 +148,38 @@ describe('GiftEventPage', () => {
     await user.click(review)
     await user.click(screen.getByRole('button', { name: 'Add 3 days' }))
     expect(await screen.findByText('Approved: 7')).toBeInTheDocument()
-    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 21 }]])
+    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 21, subscriptionId: 'sub-42' }]])
     expect(screen.getByText('No claims awaiting approval.')).toBeInTheDocument()
+  })
+
+  it('allows play without a VPN subscription but holds claims until a paid subscription is available', async () => {
+    grant(['settings:edit', 'subscriptions:edit'])
+    const paid = tournament()
+    const waiting = tournament({
+      claims: paid.claims?.map((row) => ({ ...row, subscriptionId: '', waitingForPaid: true })) ?? [],
+    })
+    vi.spyOn(api, 'get').mockResolvedValueOnce({ data: waiting }).mockResolvedValue({ data: paid })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: tournament({ claims: [], pendingCount: 0 }) })
+    const user = userEvent.setup()
+    renderWithProviders(<GiftEventPage />)
+    expect(await screen.findByText('Waiting for subscription purchase')).toBeInTheDocument()
+    expect(screen.getByText(/Following @d3mvpn is the only requirement/)).toHaveTextContent(
+      'No VPN subscription is needed, not even a trial.',
+    )
+    expect(screen.getByText(/active non-trial VPN subscription after administrator approval/)).toBeInTheDocument()
+    const review = screen.getByRole('button', { name: 'Review #21' })
+    expect(review).toBeDisabled()
+    await user.click(review)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('Subscription: sub-42')).toBeInTheDocument()
+    expect(screen.queryByText('Waiting for subscription purchase')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Review #21' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('sub-42')
+    expect(post).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Add 3 days' }))
+    expect(await screen.findByText('No claims awaiting approval.')).toBeInTheDocument()
+    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 21, subscriptionId: 'sub-42' }]])
   })
 
   it('navigates by last ID, approves claim 101 and returns to the first page', async () => {
@@ -184,7 +214,7 @@ describe('GiftEventPage', () => {
     expect(post).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add 3 days' }))
     expect(await screen.findByText('Approved: 7')).toBeInTheDocument()
-    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 101 }]])
+    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 101, subscriptionId: 'sub-101' }]])
     expect(screen.getByText('Subscription: sub-1')).toBeInTheDocument()
     expect(screen.queryByText('Previous')).not.toBeInTheDocument()
     fireEvent.click(screen.getByText('Refresh'))

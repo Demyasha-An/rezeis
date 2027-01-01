@@ -12,7 +12,7 @@ export type EventAction =
   | { kind: 'draw' }
 
 export function eligibleClaim(claim: GiftClaim): boolean {
-  return claim.status.toLowerCase() === 'pending' && claim.days === 3 &&
+  return !claim.waitingForPaid && claim.status.toLowerCase() === 'pending' && claim.days === 3 &&
     Number.isSafeInteger(claim.id) && claim.id > 0 &&
     !!claim.subscriptionId?.trim() && !!claim.userId?.trim() && !!claim.date
 }
@@ -84,7 +84,13 @@ export function TournamentActions({
                 <li key={claim.id} className="flex flex-wrap items-center justify-between gap-3 border-b p-4 last:border-0">
                   <div className="min-w-0 flex-1 space-y-1 text-sm [overflow-wrap:anywhere]">
                     <p className="font-medium">{t('giftEventPage.live.user', { user: claim.userId })}</p>
-                    <p>{t('giftEventPage.live.subscription', { subscription: claim.subscriptionId })}</p>
+                    {claim.waitingForPaid ? (
+                      <p className="font-medium text-amber-800 dark:text-amber-300">
+                        {t('giftEventPage.live.waitingForPaid')}
+                      </p>
+                    ) : (
+                      <p>{t('giftEventPage.live.subscription', { subscription: claim.subscriptionId })}</p>
+                    )}
                     <p className="text-xs tabular-nums text-muted-foreground">
                       #{claim.id} · {claim.date} · {t('giftEventPage.live.days', { days: claim.days })}
                     </p>

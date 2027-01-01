@@ -98,7 +98,7 @@ export class GiftDrawService {
     if (event.drawnAt) return;
 
     const rows = await ranking(this.db);
-    const winners: { userId: string; telegramId: bigint; expiresAt: number }[] = [];
+    const winners: { userId: string; telegramId: bigint }[] = [];
     let checked = 0;
     for (const { userId, user } of rows) {
       const verdict = await this.access.check(userId, true);
@@ -111,7 +111,6 @@ export class GiftDrawService {
       winners.push({
         userId,
         telegramId: user.telegramId,
-        expiresAt: Date.parse(verdict.expiresAt),
       });
       if (winners.length === 20) break;
     }
@@ -128,9 +127,6 @@ export class GiftDrawService {
       if (!isDeepStrictEqual(current, rows.slice(0, checked)))
         throw new ConflictException('ranking_changed');
       const drawnAt = new Date();
-      if (winners.some(({ expiresAt }) => !(expiresAt > drawnAt.getTime()))) {
-        throw new ConflictException('subscription_changed');
-      }
       for (const [index, { userId, telegramId }] of winners.entries()) {
         const place = index + 1;
         const prize = prizes.find(({ places: [from, to] }) => place >= from && place <= to);

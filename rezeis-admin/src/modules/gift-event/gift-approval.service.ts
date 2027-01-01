@@ -18,19 +18,38 @@ export class GiftApprovalService {
   ) {}
 
   async approve(input: unknown, adminId: string) {
-    const parsed = z.strictObject({ id: z.int().positive() }).safeParse(input);
+    const parsed = z
+      .strictObject({
+        id: z.int().positive(),
+        subscriptionId: z.string().min(1).max(128).optional(),
+      })
+      .safeParse(input);
     if (!parsed.success || !adminId) throw new BadRequestException('invalid_claim');
     const { id } = parsed.data;
     const claim = await this.db.giftDayClaim.findUnique({ where: { id } });
     if (!claim) throw new NotFoundException();
     if (claim.status === 'approved') return;
     const access = await this.access.check(claim.userId, true);
-    if (!access.ok || claim.days !== 3) throw new ConflictException('claim_not_eligible');
-    const { userId, subscriptionId } = claim;
+    if (!access.ok || !access.subscriptionId || access.trial !== false || claim.days !== 3)
+      throw new ConflictException('claim_not_eligible');
+    const { userId } = claim;
+    const subscriptionId = claim.subscriptionId || access.subscriptionId;
+    if (
+      (!claim.subscriptionId || parsed.data.subscriptionId !== undefined) &&
+      parsed.data.subscriptionId !== subscriptionId
+    )
+      throw new ConflictException('subscription_changed');
     await this.db.$transaction(async (tx) => {
       const changed = await tx.giftDayClaim.updateMany({
-        where: { id, userId, subscriptionId, days: 3, status: 'pending', approvedAt: null },
-        data: { status: 'approved', approvedAt: new Date(), approvedBy: adminId },
+        where: {
+          id,
+          userId,
+          subscriptionId: claim.subscriptionId,
+          days: 3,
+          status: 'pending',
+          approvedAt: null,
+        },
+        data: { subscriptionId, status: 'approved', approvedAt: new Date(), approvedBy: adminId },
       });
       if (!changed.count) return;
       await tx.$queryRaw`SELECT id FROM subscriptions WHERE id = ${subscriptionId} FOR UPDATE`;

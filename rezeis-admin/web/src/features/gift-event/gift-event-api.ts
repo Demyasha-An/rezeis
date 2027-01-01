@@ -15,6 +15,7 @@ export interface GiftClaim {
   readonly date: string
   readonly days: number
   readonly subscriptionId: string
+  readonly waitingForPaid?: boolean
   readonly status: string
 }
 
@@ -54,8 +55,8 @@ export const getGiftEvent = (after?: number) =>
 export const setGiftEventEnabled = (enabled: boolean) =>
   api.post<GiftEventState>('/admin/gift-event', { enabled }).then((response) => response.data)
 
-export const approveGiftClaim = (id: number) =>
-  api.post<GiftEventState>('/admin/gift-event/approve', { id }).then((response) => response.data)
+export const approveGiftClaim = ({ id, subscriptionId }: GiftClaim) =>
+  api.post<GiftEventState>('/admin/gift-event/approve', { id, subscriptionId }).then((response) => response.data)
 
 export const drawGiftEvent = () =>
   api.post<GiftEventState>('/admin/gift-event/draw', {}).then((response) => response.data)

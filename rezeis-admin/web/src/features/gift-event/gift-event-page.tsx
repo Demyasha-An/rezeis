@@ -154,7 +154,7 @@ function GiftEventWorkspace() {
       if (!current || !canConfirm(action, current, canApprove, canDraw)) {
         throw new Error(t('giftEventPage.live.changed'))
       }
-      if (action.kind === 'approve') return approveGiftClaim(action.claim.id)
+      if (action.kind === 'approve') return approveGiftClaim(action.claim)
       if (action.kind === 'draw') return drawGiftEvent()
       return setGiftEventEnabled(action.kind === 'enable')
     },

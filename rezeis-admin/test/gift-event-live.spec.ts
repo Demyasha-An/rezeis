@@ -34,7 +34,7 @@ function fixture() {
       checks.push(id);
       return denied.has(id)
         ? { ok: false, reason: 'channel' }
-        : { ok: true, subscriptionId: `sub-${id}`, expiresAt: '2027-02-01T00:00:00Z' };
+        : { ok: true, trial: false, subscriptionId: `sub-${id}`, expiresAt: '2027-02-01T00:00:00Z' };
     },
   };
   const tx = {
