@@ -110,8 +110,10 @@ test('gift training closes at 20:00 Moscow without switching to real prizes', as
   const prizes = await read('prizes');
   assert.ok('drawn' in prizes && prizes.drawn === false && prizes.mine === null);
   assert.deepEqual(await read('subscription'), { status: 'disabled' });
-  assert.equal((await game.configure({ enabled: false })).enabled, false);
-  assert.deepEqual(await read('status'), { enabled: false });
+  await assert.rejects(game.configure({ enabled: false }), BadRequestException);
+  assert.equal((await game.summary()).enabled, true);
+  assert.deepEqual(await read('status'), { enabled: true });
+  assert.ok('top' in (await read('leaderboard')));
 });
 
 test('gift training starts disabled, rejects fabricated rewards and user-supplied time', async (t) => {

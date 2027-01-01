@@ -54,7 +54,7 @@ export class GiftEventService {
   async configure(input: unknown) {
     const change = z.strictObject({ enabled: z.boolean() }).safeParse(input);
     if (!change.success) throw new BadRequestException('invalid_settings');
-    if (change.data.enabled && Date.now() >= closesAt) throw new BadRequestException('draw_closed');
+    if (Date.now() >= closesAt) throw new BadRequestException('draw_closed');
     await this.db.giftEvent.upsert({
       where: { key },
       create: { key, ...change.data },
