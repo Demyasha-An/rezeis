@@ -6,8 +6,26 @@ import { SubscriptionTermService } from '../src/modules/add-on-entitlements/serv
 import { GiftAccessService } from '../src/modules/gift-event/gift-access.service';
 import { GiftApprovalService } from '../src/modules/gift-event/gift-approval.service';
 import { GiftAdminController } from '../src/modules/gift-event/gift-event.controller';
+import { pendingClaims } from '../src/modules/gift-event/gift-ledger';
 import { TelegramDirectClient } from '../src/modules/notifications/services/telegram-direct.client';
 import { REQUIRE_PERMISSION_KEY } from '../src/modules/rbac/decorators/require-permission.decorator';
+
+test('a blocked first page does not hide later pending claims', async () => {
+  const rows = Array.from({ length: 101 }, (_, index) => ({ id: index + 1 }));
+  const db = {
+    giftDayClaim: {
+      count: () => rows.length,
+      findMany: ({ where, take }: { where: { id?: { gt: number } }; take: number }) =>
+        rows.filter((row) => row.id > (where.id?.gt ?? 0)).slice(0, take),
+    },
+  } as unknown as PrismaService;
+  const first = await pendingClaims(db);
+  assert.equal(first.hasMoreClaims, true);
+  assert.equal(first.claims.length, 100);
+  const next = await pendingClaims(db, first.claims[99].id);
+  assert.equal(next.hasMoreClaims, false);
+  assert.deepEqual(next.claims, [{ id: 101 }]);
+});
 
 test('gift mutations require both event administration and the relevant economic permission', () => {
   for (const [method, resource, action] of [

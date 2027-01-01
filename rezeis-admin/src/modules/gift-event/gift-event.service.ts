@@ -108,7 +108,7 @@ export class GiftEventService {
     return db.user.findFirst({ where: { id, ...participant }, select: { id: true } });
   }
 
-  async summary() {
+  async summary(after = 0) {
     const gate = await this.db.giftEvent.findUnique({ where: { key } });
     const live = !!gate?.liveAt;
     const aggregate = {
@@ -121,7 +121,7 @@ export class GiftEventService {
         ? this.db.giftLivePlayer.aggregate(aggregate)
         : this.db.giftTrainingPlayer.aggregate(aggregate),
       this.board(this.db, live),
-      live ? pendingClaims(this.db) : null,
+      live ? pendingClaims(this.db, after) : null,
     ]);
     return {
       enabled: gate?.enabled ?? false,

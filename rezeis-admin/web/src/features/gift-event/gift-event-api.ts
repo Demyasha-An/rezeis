@@ -28,6 +28,7 @@ export interface GiftEventState {
   readonly pendingCount?: number
   readonly approvedCount?: number
   readonly claims?: readonly GiftClaim[]
+  readonly hasMoreClaims?: boolean
   readonly startDate: string
   readonly drawAt: string
   readonly players: number
@@ -45,8 +46,9 @@ export const GIFT_EVENT_REFRESH_MS = 15_000
 export const GIFT_EVENT_TOP_LIMIT = 20
 
 /** `GET /api/admin/gift-event` — the client's `baseURL` is `/api`. */
-export const getGiftEvent = () =>
-  api.get<GiftEventState>('/admin/gift-event').then((response) => response.data)
+export const getGiftEvent = (after?: number) =>
+  api.get<GiftEventState>(after === undefined ? '/admin/gift-event' : `/admin/gift-event?after=${after}`)
+    .then((response) => response.data)
 
 /** Toggles attempts in the server-selected mode, never the mode itself. */
 export const setGiftEventEnabled = (enabled: boolean) =>

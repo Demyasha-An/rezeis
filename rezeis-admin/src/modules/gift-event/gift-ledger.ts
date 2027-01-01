@@ -2,14 +2,14 @@ import type { Prisma } from '@prisma/client';
 
 type Tx = Prisma.TransactionClient;
 
-export async function pendingClaims(db: Tx) {
+export async function pendingClaims(db: Tx, after = 0) {
   const [pendingCount, approvedCount, claims] = await Promise.all([
     db.giftDayClaim.count({ where: { status: 'pending' } }),
     db.giftDayClaim.count({ where: { status: 'approved' } }),
     db.giftDayClaim.findMany({
-      where: { status: 'pending' },
+      where: { status: 'pending', ...(after ? { id: { gt: after } } : {}) },
       orderBy: { id: 'asc' },
-      take: 100,
+      take: 101,
       select: {
         id: true,
         userId: true,
@@ -20,7 +20,12 @@ export async function pendingClaims(db: Tx) {
       },
     }),
   ]);
-  return { pendingCount, approvedCount, claims };
+  return {
+    pendingCount,
+    approvedCount,
+    claims: claims.slice(0, 100),
+    hasMoreClaims: claims.length > 100,
+  };
 }
 
 export async function dayTotals(db: Tx, userId: string) {

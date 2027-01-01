@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Header, HttpCode, Post, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { AdminJwtAuthGuard } from '../auth/guards/admin-jwt-auth.guard';
 import { InternalAdminAuthGuard } from '../auth/guards/internal-admin-auth.guard';
@@ -41,8 +51,11 @@ export class GiftAdminController {
 
   @Get()
   @Header('Cache-Control', 'private, no-store')
-  summary() {
-    return this.game.summary();
+  summary(@Query('after') after?: string) {
+    if (after === undefined) return this.game.summary();
+    if (typeof after !== 'string' || !/^\d{1,10}$/.test(after) || Number(after) > 2147483647)
+      throw new BadRequestException('invalid_cursor');
+    return this.game.summary(Number(after));
   }
 
   @Post()

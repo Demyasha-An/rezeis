@@ -36,15 +36,23 @@ export function canConfirm(
   }
 }
 
-export function TournamentActions({ state, busy, canApprove, canDraw, onRequest }: {
+export function TournamentActions({
+  state, busy, canApprove, canDraw, onRequest, page, loading, onPrevious, onNext,
+}: {
   state: GiftEventState
   busy: boolean
   canApprove: boolean
   canDraw: boolean
   onRequest: (action: EventAction) => void
+  page: number
+  loading: boolean
+  onPrevious: () => void
+  onNext: (id: number) => void
 }) {
   const { t } = useTranslation()
   const claims = state.claims?.slice(0, 100) ?? []
+  const lastId = claims.at(-1)?.id
+  const hasNext = state.hasMoreClaims === true && lastId !== undefined && Number.isSafeInteger(lastId)
   const ready = state.campaignActive === false && state.drawn === false
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -61,13 +69,16 @@ export function TournamentActions({ state, busy, canApprove, canDraw, onRequest 
           <CardDescription>{t('giftEventPage.live.ledgerHint')}</CardDescription>
           {!canApprove && <p className="text-sm">{t('giftEventPage.live.needApprove')}</p>}
         </CardHeader>
-        <CardContent className="p-0">
-          {claims.length === 0 ? (
+        <CardContent className="p-0" aria-busy={loading}>
+          {loading ? (
+            <p className="p-4 text-sm text-muted-foreground">{t('giftEventPage.live.loading')}</p>
+          ) : claims.length === 0 ? (
             <p className="p-4 pt-0 text-sm text-muted-foreground">
-              {t(state.pendingCount === 0 ? 'giftEventPage.live.empty' : 'giftEventPage.live.unavailable')}
+              {t(page > 1 ? 'giftEventPage.live.emptyPage'
+                : state.pendingCount === 0 ? 'giftEventPage.live.empty' : 'giftEventPage.live.unavailable')}
             </p>
           ) : (
-            <ul aria-label={t('giftEventPage.live.ledger')} tabIndex={0}
+            <ul key={page} aria-label={t('giftEventPage.live.ledger')} tabIndex={0}
               className="max-h-96 overflow-y-auto border-t focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
               {claims.map((claim) => (
                 <li key={claim.id} className="flex flex-wrap items-center justify-between gap-3 border-b p-4 last:border-0">
@@ -89,6 +100,21 @@ export function TournamentActions({ state, busy, canApprove, canDraw, onRequest 
                 </li>
               ))}
             </ul>
+          )}
+          {(page > 1 || hasNext || loading) && (
+            <nav aria-label={t('giftEventPage.live.ledger')}
+              className="flex flex-wrap items-center justify-between gap-2 border-t p-3">
+              <Button className="min-h-11" variant="outline" disabled={busy || page === 1} onClick={onPrevious}>
+                {t('giftEventPage.live.previous')}
+              </Button>
+              <span className="text-sm tabular-nums" aria-live="polite">
+                {t('giftEventPage.live.page', { page })}
+              </span>
+              <Button className="min-h-11" variant="outline" disabled={busy || !hasNext}
+                onClick={() => { if (hasNext) onNext(lastId) }}>
+                {t('giftEventPage.live.next')}
+              </Button>
+            </nav>
           )}
         </CardContent>
       </Card>

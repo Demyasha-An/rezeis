@@ -152,6 +152,45 @@ describe('GiftEventPage', () => {
     expect(screen.getByText('No claims awaiting approval.')).toBeInTheDocument()
   })
 
+  it('navigates by last ID, approves claim 101 and returns to the first page', async () => {
+    grant(['settings:edit', 'subscriptions:edit'])
+    const claims = Array.from({ length: 101 }, (_, index) => ({
+      id: index + 1, userId: `user-${index + 1}`, subscriptionId: `sub-${index + 1}`,
+      days: 3, date: '2027-01-01', status: 'pending',
+    }))
+    const first = tournament({ claims: claims.slice(0, 100), pendingCount: 101, hasMoreClaims: true })
+    const second = tournament({ claims: claims.slice(100), pendingCount: 101, hasMoreClaims: false })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: url === '/admin/gift-event?after=100' ? second : first,
+    }))
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { ...first, pendingCount: 100, approvedCount: 7, hasMoreClaims: false },
+    })
+    renderWithProviders(<GiftEventPage />)
+    expect(await screen.findByText('Subscription: sub-100')).toBeInTheDocument()
+    expect(screen.queryByText('Subscription: sub-101')).not.toBeInTheDocument()
+    expect(screen.getByText('Previous')).toBeDisabled()
+    fireEvent.click(screen.getByText('Next'))
+    expect(await screen.findByText('Subscription: sub-101')).toBeInTheDocument()
+    expect(get).toHaveBeenLastCalledWith('/admin/gift-event?after=100')
+    expect(screen.getByText('Next')).toBeDisabled()
+    fireEvent.click(screen.getByText('Previous'))
+    expect(await screen.findByText('Subscription: sub-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Next'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review #101' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('sub-101')
+    expect(dialog).toHaveTextContent('user-101')
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add 3 days' }))
+    expect(await screen.findByText('Approved: 7')).toBeInTheDocument()
+    expect(post.mock.calls).toEqual([['/admin/gift-event/approve', { id: 101 }]])
+    expect(screen.getByText('Subscription: sub-1')).toBeInTheDocument()
+    expect(screen.queryByText('Previous')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('Refresh'))
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith('/admin/gift-event'))
+  }, 20_000)
+
   it('invalidates an open approval when polling replaces the subscription', async () => {
     grant(['settings:edit', 'subscriptions:edit'])
     const first = tournament()

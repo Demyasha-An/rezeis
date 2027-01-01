@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { isAxiosError } from 'axios'
 import {
@@ -139,6 +139,10 @@ function GiftEventWorkspace() {
   const canDraw = usePermissionStore((s) => holdsPermission(s, 'promocodes', 'create'))
   const [request, setRequest] = useState<EventAction | null>(null)
   const [denied, setDenied] = useState(false)
+  const [cursors, setCursors] = useState<number[]>([])
+  const after = cursors.at(-1)
+  const pageKey = after === undefined ? giftEventQueryKey : [...giftEventQueryKey, after] as const
+  const previousPage = () => setCursors((history) => history.slice(0, -1))
 
   const toggle = useMutation({
     retry: false,
@@ -146,7 +150,7 @@ function GiftEventWorkspace() {
       // Stop live reads for the length of the write: a GET answered from
       // before the POST would otherwise overwrite the confirmed state.
       await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
-      const current = queryClient.getQueryData<GiftEventState>(giftEventQueryKey)
+      const current = queryClient.getQueryData<GiftEventState>(pageKey)
       if (!current || !canConfirm(action, current, canApprove, canDraw)) {
         throw new Error(t('giftEventPage.live.changed'))
       }
@@ -158,6 +162,8 @@ function GiftEventWorkspace() {
       // Another observer may have started a read while the POST was pending.
       await queryClient.cancelQueries({ queryKey: giftEventQueryKey })
       queryClient.setQueryData(giftEventQueryKey, state)
+      // Every write returns page one. Never put it in a cursor page's cache.
+      setCursors([])
       if (action.kind === 'approve') toast.success(t('giftEventPage.live.credited'))
       else if (action.kind === 'draw') {
         if (state.drawn === true) toast.success(t('giftEventPage.live.drawn'))
@@ -178,8 +184,11 @@ function GiftEventWorkspace() {
   })
 
   const giftEvent = useQuery({
-    queryKey: giftEventQueryKey,
-    queryFn: getGiftEvent,
+    queryKey: pageKey,
+    queryFn: () => getGiftEvent(after),
+    placeholderData: keepPreviousData,
+    // Cursor pages can shift as claims are approved. Do not retain old rows.
+    gcTime: after === undefined ? 300_000 : 0,
     enabled: !toggle.isPending,
     // Re-enabling the observer must not immediately replace the POST response.
     staleTime: GIFT_EVENT_REFRESH_MS,
@@ -187,13 +196,15 @@ function GiftEventWorkspace() {
     refetchIntervalInBackground: false,
   })
   const refreshDisabled = toggle.isPending || giftEvent.isFetching
+  const busy = toggle.isPending || giftEvent.isPlaceholderData
   const readDenied = isAxiosError(giftEvent.error) && giftEvent.error.response?.status === 403
   const state = readDenied ? undefined : giftEvent.data
   const top = topTwenty(state)
   const seconds = Math.round(GIFT_EVENT_REFRESH_MS / 1000)
 
   const live = state?.trainingOnly === false
-  const intent = request && state && canConfirm(request, state, canApprove, canDraw) ? request : null
+  const intent = request && state && !giftEvent.isPlaceholderData &&
+    canConfirm(request, state, canApprove, canDraw) ? request : null
   if (request && !intent) setRequest(null)
   const confirmKey = `giftEventPage.${live ? 'live' : 'confirm'}.${intent?.kind ?? 'disable'}`
   const claim = intent?.kind === 'approve' ? intent.claim : undefined
@@ -235,6 +246,9 @@ function GiftEventWorkspace() {
               />
               {t('giftEventPage.error.retry')}
             </Button>
+            {after !== undefined && (
+              <Button variant="ghost" onClick={previousPage}>{t('giftEventPage.live.previous')}</Button>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -307,9 +321,9 @@ function GiftEventWorkspace() {
                   aria-labelledby="gift-event-enabled-label"
                   aria-describedby="gift-event-hint"
                   checked={state.campaignActive && state.enabled}
-                  disabled={toggle.isPending || !state.campaignActive}
+                  disabled={busy || !state.campaignActive}
                   onCheckedChange={(checked) => {
-                    if (!state.campaignActive || toggle.isPending) return
+                    if (!state.campaignActive || busy) return
                     setRequest({ kind: checked ? 'enable' : 'disable', trainingOnly: state.trainingOnly })
                   }}
                 />
@@ -344,8 +358,12 @@ function GiftEventWorkspace() {
           </p>
 
           {live && (
-            <TournamentActions state={state} busy={toggle.isPending} canApprove={canApprove}
-              canDraw={canDraw} onRequest={setRequest} />
+            <TournamentActions state={state} busy={busy} canApprove={canApprove}
+              canDraw={canDraw} onRequest={setRequest} page={cursors.length + 1}
+              loading={giftEvent.isPlaceholderData} onPrevious={previousPage}
+              onNext={(id) => {
+                if (!busy && id > (after ?? 0)) setCursors([...cursors, id])
+              }} />
           )}
 
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
